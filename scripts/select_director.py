@@ -4,7 +4,7 @@
 三种用法（纯标准库，UTF-8）：
 
 1) 剧情自动匹配，给出 3 个候选 + 写实默认，并输出询问话术：
-   python select_director.py --script "清贫书生与富家小姐互试探，雨夜书房，暧昧错过"
+   python select_director.py --script "两位主角互相试探，雨夜室内，暧昧错过"
 
 2) 指定风格，输出可直接粘贴进项目 data.py 的两行参数：
    python select_director.py --style wong_kar_wai

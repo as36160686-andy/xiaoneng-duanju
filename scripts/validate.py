@@ -79,7 +79,7 @@ def check():
         if s['dur'] < 8 and '一镜到底' in t:
             errs.append((s['code'], '非长镜却带「一镜到底」标注'))
         # 道具连续性门：props 挂载道具须在正文被提及；数据正文禁非规范英文残留
-        _pkw = getattr(D, 'PROP_KEYWORDS', {13:['斧'], 14:['绣鞋','鞋'], 15:['斗篷','彩羽'], 16:['书卷','书','线装'], 17:['折扇','扇']})
+        _pkw = getattr(D, 'PROP_KEYWORDS', {})
         if s.get('tag') != '开场钩子·旁白':
             _body = s['frame'] + s['action'] + s['micro'] + s['line']
             for _p in s['props']:
@@ -91,7 +91,7 @@ def check():
                 errs.append((s['code'], f'字段 {_f} 含英文残留 {sorted(set(_en))}'))
         # 跨镜视觉连续性门（v1.6.7 通用）：若项目登记了 LOOK_PHASE 阶段覆盖，
         # 则本镜主体定义/retention 必须与 D.imgfx_of(s,n)/D.look_of(s,n) 一致；
-        # 出现基准外观词而本镜已换阶段（如砍指后仍写六指）即 FAIL。
+        # 出现基准外观词而本镜已换阶段（如受伤后仍写旧特征）即 FAIL。
         if hasattr(D, 'LOOK_PHASE') and D.LOOK_PHASE and hasattr(D, 'look_of'):
             _defs = t.split('subject_definitions:')[1].split('summary:')[0] if 'subject_definitions:' in t else ''
             _ret = t.split('retention_analysis:')[1].split('detailed_description:')[0] if 'retention_analysis:' in t else ''
@@ -236,7 +236,7 @@ def check():
         # 4b) 参考音频：仅作声音参考，不驱动台词/口型
         vd = getattr(D, 'VOICE_DESC', {})
         bird_key = next((k for k, lab in getattr(D, 'VOICE_LABEL', {}).items()
-                         if '鸟' in lab or '鹦鹉' in lab), None)
+                         if '鸟' in lab), None)
         audio_n = (s['speaker'] if s['speaker'] in vd
                    else bird_key if s['line'] and bird_key
                    else next((c for c in roles if c in vd), None))

@@ -28,7 +28,7 @@
 
 ```markdown
 <!-- LOCK-LEDGER -->
-- [LOCK] SRC = 改编《聊斋志异·阿宝》 [src=user, 原文="改编", ts=...]
+- [LOCK] SRC = 改编某某小说 [src=user, 原文="改编", ts=...]
 - [LOCK] MODEL = MiniMax H3 V8 Ref2VA [src=user, ...]
 - [LOCK] ASPECT = 16:9 [src=user, ...]
 - [LOCK] DELIVERY = HTML工作台 [src=user, ...]

@@ -315,7 +315,7 @@ def h3_prompt(s):
     # 先定本镜参考音频号：定义段与正文必须用同一个 N（0=旁白、无资产号的鸟单独编号）
     vd = getattr(D, 'VOICE_DESC', {})
     bird_key = next((k for k, lab in getattr(D, 'VOICE_LABEL', {}).items()
-                     if '鸟' in lab or '鹦鹉' in lab), None)
+                     if '鸟' in lab), None)
     audio_n = (s['speaker'] if s['speaker'] in vd
                else bird_key if s['line'] and bird_key
                else next((c for c in roles_in(s) if c in vd), None))
@@ -408,7 +408,7 @@ def h3_prompt(s):
             speech += f"画面中的{others}保持闭口、不做口型动作，仅有倾听与表情反应。"
     elif s['line']:
         speech = (f"画面中{D.BIRD_LOOK}开口，喙部随鸟语开合、严格对口型（lip-sync），声画同步；"
-                  f"{getattr(D, 'BIRD_NAME', '鹦鹉')}以{getattr(D, 'BIRD_VOICE', '鸟鸣般清亮的声线')}"
+                  f"{getattr(D, 'BIRD_NAME', '鸟')}以{getattr(D, 'BIRD_VOICE', '鸟鸣般清亮的声线')}"
                   f"说：<d>[Chinese] {s['line']}</d>")
         if roles:
             others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles)
