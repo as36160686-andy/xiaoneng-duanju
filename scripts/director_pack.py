@@ -150,9 +150,9 @@ def asset_image_map(root=None, data=None):
 def audio_asset_map(root=None, data=None):
     """{音色资产号(0-based): 音频绝对路径}；只返回真实存在的文件。
 
-    音色资产号即 data.py 的 VOICE / VOICE_DESC 键（0=旁白、1=孙子楚…7=鹦鹉）；
+    音色资产号即 data.py 的 VOICE / VOICE_DESC 键（0=旁白、1..N=角色/发声体）；
     H3 提示词里的 `<audio N>` 用 N=音色资产号+1（1-based，与 <Audio N> 对齐）。
-    文件名约定：音频0_旁白.wav / 音频1_孙子楚.wav / 音频N.* / AudioN.* / N.*。
+    文件名约定：音频0_旁白.wav / 音频N_角色名.wav / 音频N.* / AudioN.* / N.*。
     查找顺序与 asset_image_map 对称：显式 VOICE_AUDIOS → VOICE_AUDIO_DIR /
     环境变量 → 项目根/音频、项目根/audio、项目根/资产图。
     """

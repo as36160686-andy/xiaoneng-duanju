@@ -8,6 +8,7 @@
 """
 import io, os, re
 import data as D
+import film_direction as FD
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 项目根（_构建 的上一级）
 
@@ -176,9 +177,19 @@ def build_storyboard():
             code=s['code'], ep=s['ep'], dur=s['dur'], sc=scene_of(s),
             ch='、'.join(assets_of(s)) or '—', pr='、'.join(props_of(s)) or '—',
             fr=s['frame'], ac=s['action'], li=line))
-    L += ["", "## 时长账", "", f"- 总镜数 {len(D.SHOTS)}｜总时长 {len(D.SHOTS)*D.DUR:.0f}s",
-          f"- 单镜 {D.DUR}s（≤5s）：台词 ≤ 22 字为舒适区，23-26 字偏紧（口型可能赶），>26 字须拆镜", ""]
-    over = [(s['code'], s['chars_line']) for s in D.SHOTS if s['chars_line'] > 26]
+    # 导演阐述：一个人代替一个剧组——镜头动机 / 动作接点 / 视线轴线 / 摄影 / 光影 / 表演三拍
+    L += ["", "## 逐镜导演阐述（自动推断 · 一个人代替一个剧组）", "",
+          "> 以下由剧本内容自动推断，供人工复核：镜头动机说明为何切这一镜，入画/出画说明动作接点，"
+          "视线与轴线保证同场不越轴，表演三拍把情绪拆成身体与呼吸的连续变化。", ""]
+    for i, s in enumerate(D.SHOTS):
+        d = FD.direction(s, i, D.SHOTS, D, shot_style_type(s))
+        L += [f"### {s['code']} · {scene_of(s)}｜镜型 {shot_style_type(s)}", "",
+              FD.board_text(d), ""]
+    L += ["## 时长账", "", f"- 总镜数 {len(D.SHOTS)}｜总时长 {sum(s['dur'] for s in D.SHOTS):.0f}s",
+          "- 单镜 4–10s 整数秒（10s 硬上限，实测 >10s 段尾会崩）：单镜台词 ≤ 22 字舒适、23-26 字偏紧（口型可能赶）、>26 字须拆镜；"
+          "合并镜（同场景同人物同说话人一镜到底）≤40 字", ""]
+    over = [(s['code'], s['chars_line']) for s in D.SHOTS
+            if s['chars_line'] > (40 if s.get('merged') else 26)]
     if over:
         L.append("### 偏紧镜头（需实测口型）")
         for c, n in over:
@@ -508,6 +519,11 @@ def h3_prompt(s):
     else:
         shot = "[Shot 1] " + core
 
+    # 导演决策层（自动推断）：镜头动机 / 动作接点 / 视线轴线 / 焦段机位 / 实光源 / 表演三拍 / 物理接触。
+    # 全部中文、零说话语义、零推拉；写在画面之后、台词之前，作为给模型的表演与调度指令。
+    _idx = next((i for i, x in enumerate(D.SHOTS) if x is s), s.get('no', 1) - 1)
+    shot += FD.film_text(FD.direction(s, _idx, D.SHOTS, D, shot_style_type(s)))
+
     # 台词行 + 口型锁定（speaker=0 为画外旁白：出声不出镜、口型锁落画面人物闭口）
     if s['speaker'] == 0:
         speech = (f"画外旁白以{D.VOICE[0]}说：<d>[Chinese] {s['line']}</d> 旁白不出镜、不做口型；"
@@ -590,7 +606,8 @@ def build_h3():
         L += ["> **段间引导全局关闭（用户裁定 2026-11-30，v1.6.13）**："
               "尾帧/首帧叠加与声音错乱仍会发生，故 `GUIDE_FRAMES=0`、导演包 `continuityEnabled=false`、"
               "所有段 `continuityFromPrev=false`；H3 不写复现区/时间窗/段尾定格，每镜独立生成。"
-              "衔接靠两条前端规则保证：同场景同人物同说话人且合并后 ≤10s、台词 ≤26 字必须并成一镜；"
+              "衔接靠两条前端规则保证：同场景同人物同说话人且合并后 ≤10s、台词 ≤40 字必须并成一镜"
+              "（10s 硬上限，实测 >10s 段尾会崩）；"
               "同场景固定机位禁推拉，换场按剧情需要才用推拉（≤15%）。", ""]
     if style_name():
         slug = style_name()

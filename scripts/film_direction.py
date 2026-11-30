@@ -1,0 +1,275 @@
+# -*- coding: utf-8 -*-
+"""导演决策层 — 从剧本数据自动推断镜头动机、表演曲线、摄影与光影。
+
+定位：使用者只交剧本，本模块承担导演 / 摄影 / 表演指导 / 剪辑四份工作。
+输出供 build.py 写入 02 分镜脚本的「逐镜导演阐述」与 05 H3 的 detailed_description。
+
+硬约束（不得破坏既有管线）：
+1. 不产生任何说话语义词（说 / 开口 / 口型 / 嘴唇 / 闭口 / 发声 / 台词 / 音节 / 吞咽 / 混响），
+   避免 H3 在非 <d> 区被激活说话意图而自编内容。
+2. 不写推 / 拉 / 推进 / 拉近等同场景推拉语义；同场景只用固定机位、焦段、机位高度表达。
+3. 不写导演风格名、slug 或英文；全部中文可执行描述。
+4. 全部规则按镜型 / 情绪 / 前后镜关系推断，不绑定任何具体剧目、人物或道具。
+"""
+import re
+
+# ---------- 表演三拍规则库 ----------
+# 结构：(匹配词, (第一拍 起, 第二拍 承, 第三拍 转))
+# 按优先级排列：特殊情绪在前，通用叙述在后；命中第一个即止。
+PERF_BEATS = (
+    (('悬念', '静穆', '屏息', '留白'),
+     ('注意力先落在画面深处的细节上、呼吸放轻',
+      '光线或物件有一次极缓慢的位移、焦点不变',
+      '画面停在那个细节上、留出空白让观众自己想')),
+    (('轻盈', '魂', '梦', '迷离', '归魂', '出窍', '恍惚', '神秘', '出神'),
+     ('呼吸变浅、身体重心微微上提',
+      '衣袂与发丝先动、视线落在远处虚空',
+      '动作收在一个悬停的姿态上、目光慢慢回焦')),
+    (('决绝', '忍痛', '刚烈', '狠厉', '决然', '下定', '坚定', '不容置疑', '倔强'),
+     ('呼吸先屏住、指节收紧到发白',
+      '发力瞬间脖颈绷直、眼睑猛闭又睁、身体剧震',
+      '气力泄尽肩塌下去、视线落在自己手上')),
+    (('暴怒', '气急', '怒', '逼问', '嗔怪', '拂袖', '恨铁', '语塞', '强硬', '愤', '恼', '厉声',
+      '急切', '命令', '不容分说'),
+     ('眉心拧起、重心前移',
+      '手指朝对方方向一顿、上身压低、呼吸变重',
+      '胸膛起伏两次后骤然停住、目光不移开')),
+    (('怔', '惊', '错愕', '呆', '愣', '难以置信', '毛骨', '心悸', '僵住'),
+     ('动作停在半途、手悬在空中',
+      '瞳孔微缩、头部微后仰、呼吸断了一拍',
+      '喉结轻动、目光重新聚焦、手指慢慢收回')),
+    (('动容', '心软', '眼眶', '泛红', '痴', '疼', '心被击中', '会心', '珍重', '温柔'),
+     ('目光先避开、睫毛快速眨两下',
+      '下颌绷紧又松开、喉结轻动、手指蜷起又展平',
+      '抬手停在半空又放下、视线最终落回对方身上')),
+    (('戏谑', '促狭', '调侃', '打趣', '揶揄', '玩味', '得意', '调皮', '憨笑', '忍俊', '激将', '嘲',
+      '尴尬', '噎住', '神神叨叨', '神秘兮兮'),
+     ('目光先绕对方半圈、下巴微抬',
+      '单侧嘴角先动、上身前倾半寸、手指轻叩身侧',
+      '笑意收住一半、目光仍停在对方脸上等反应')),
+    (('犹疑', '迟疑', '犹豫', '徘徊', '自我怀疑', '心事', '苦涩', '自嘲', '妥协'),
+     ('目光先落在近处物件上停住、肩线微收',
+      '手指在物件边缘来回两次、呼吸浅而短',
+      '视线抬起又立刻垂下、重心向后移半寸')),
+    (('喜', '畅快', '兴奋', '称奇', '大笑', '惊喜'),
+     ('眉先抬起、脚步顿住',
+      '眼睛睁大、上身前倾、手指抓住身旁物件',
+      '笑意从眼角漫开、呼气变长、身体微微后仰')),
+    (('压抑', '克制', '隐忍', '震动', '唏嘘', '自量', '认命', '歉', '赔笑', '不容分说',
+      '禀报', '传话', '陈述', '正色', '说服', '气喘', '郑重'),
+     ('下颌微收、双手在身前叠放',
+      '呼吸放慢、指尖压住掌心、肩线纹丝不动',
+      '目光越过对方看向远处、面部下半有一瞬极轻的抽动')),
+    (('沉思', '思索', '盘算', '冷静', '追忆', '病中', '疑惑', '寻思'),
+     ('目光落在桌面某处、呼吸平稳',
+      '头部微偏、手指缓慢摩挲物件边缘',
+      '视线收回、身体保持原姿态不动')),
+)
+DEFAULT_BEATS = ('目光先有明确落点、呼吸平稳',
+                 '头部微偏、手指有一次细微动作',
+                 '视线平稳收回、身体停在一次完整的姿态上')
+
+# ---------- 景别 → 焦段 ----------
+FRAMING_LENS = (('特写', '85mm'), ('近景', '85mm'), ('中近景', '50mm'),
+                ('中景', '35mm'), ('中远景', '24mm'), ('远景', '24mm'))
+
+
+def _perf(s, D):
+    """兼容两套数据：项目内嵌五元组（emotion/expression/eyes/micro/camera）
+    与 skill 模板 D.PERF[s['no']] 五元组。"""
+    if all(k in s for k in ('emotion', 'expression', 'eyes', 'micro', 'camera')):
+        return (s['emotion'], s['expression'], s['eyes'], s['micro'], s['camera'])
+    pf = getattr(D, 'PERF', {}) or {}
+    return pf.get(s['no'], ('平静', '自然', '有焦点', '姿态稳定', '中景固定机位'))
+
+
+def _beats(emotion):
+    text = str(emotion or '')
+    for keys, beats in PERF_BEATS:
+        if any(k in text for k in keys):
+            return beats
+    return DEFAULT_BEATS
+
+
+def _camera_plan(s, pf, typ):
+    """摄影：焦段 / 机位高度 / 支撑方式 / 前景遮挡 / 焦点。禁推拉语义。"""
+    cam = str(pf[4])
+    lv = next((name for name, _ in FRAMING_LENS if cam.startswith(name)), None)
+    lens = dict(FRAMING_LENS).get(lv, '50mm')
+    if '低机位' in cam or '仰' in cam:
+        height = '机位略低于眼平、轻微仰角'
+    elif '俯' in cam:
+        height = '机位略高于眼平、俯角'
+    else:
+        height = '眼平机位'
+    if typ == 'action':
+        support = '肩扛跟拍、保留细微呼吸感'
+    elif typ == 'emotion' or s['dur'] >= 8:
+        support = '固定机位、画面无抖动'
+    else:
+        support = '固定机位、仅呼吸级微幅变化'
+    parts = [f'{lens}焦段', height, support]
+    m = re.search(r'前景([^，。；]+)', str(s.get('frame') or ''))
+    if m:
+        parts.append(f'前景{m.group(1)}虚化遮挡画面一侧')
+    focus = '焦点落在主体手部动作上' if typ == 'action' else '焦点落在主体眼部'
+    parts.append(focus)
+    return '、'.join(parts)
+
+
+def _light_plan(s):
+    """光影：实光源 / 来向 / 色温 / 暗部层次。用画面内真实材料，不做调色覆盖。"""
+    text = str(s.get('frame') or '') + str(s.get('action') or '')
+    if '烛' in text:
+        src = '画面内烛火'
+    elif '油灯' in text:
+        src = '画面内油灯'
+    elif '宫灯' in text:
+        src = '画面内宫灯'
+    elif '窗' in text:
+        src = '窗外天光'
+    elif '天光' in text:
+        src = '现场天光'
+    elif '灯' in text:
+        src = '画面内灯具'
+    else:
+        src = '现场自然光'
+    if '自左' in text or '左侧' in text:
+        direction = '光自画面左侧斜入'
+    elif '自右' in text or '右侧' in text:
+        direction = '光自画面右侧斜入'
+    elif '逆光' in text:
+        direction = '逆光勾出轮廓'
+    else:
+        direction = '侧光落在主体面部'
+    if '冷' in text:
+        tone = '冷调偏青'
+    elif '暖' in text:
+        tone = '暖调偏琥珀'
+    else:
+        tone = '色温克制'
+    return f'{src}为实光源、{direction}、{tone}、暗部保留细节不过曝'
+
+
+def _contact(s, D):
+    """物理接触点：动作落在真实物件上，避免人物在虚空里比划的生成感。"""
+    names = [D.ASSETS[n]['name'] for n in (s.get('props') or [])
+             if n in D.ASSETS and D.ASSETS[n].get('type') == '道具']
+    frame = str(s.get('frame') or '')
+    if names:
+        n = names[0]
+        return f'动作有真实接触：手指或衣袖擦过{n}、物件随力有极轻位移'
+    for kw in ('桌', '窗', '椅', '墙', '帘', '案', '榻', '地'):
+        if kw in frame:
+            return f'动作有真实接触：指尖或衣料掠过身旁的{kw}、留下可看见的受力反应'
+    return '动作有真实落点：身体重心压在支撑面上、衣料随惯性有一次自然回摆'
+
+
+def _eyeline(s, roles, D):
+    names = [D.ASSETS[n]['name'] for n in roles if n in D.ASSETS]
+    if not roles:
+        return '无人视线，景物本身承担注意力焦点'
+    if len(names) >= 2:
+        return f'{"与".join(names)}保持左右位置关系一致、视线朝画内对方、反打不越轴'
+    if s.get('line'):
+        return f'{names[0]}目光有明确落点、不游移'
+    return f'{names[0]}视线落在身前物件上、有清晰落点'
+
+
+def _in_out(s, pf, idx, same_scene, same_roles, D):
+    """动作接点：入画承接、出画留给下一镜。每镜独立生成，故写「本镜起/末」而非跨镜指令。"""
+    action = str(s.get('action') or '')
+    if idx == 0:
+        enter = '本镜起：空间与人物关系一次交代清楚、给观众进入点'
+    elif same_scene and same_roles:
+        enter = f'本镜起：承接上镜未收的那段动作，人物已在本镜位置、{action}顺势继续'
+    elif same_scene:
+        enter = '本镜起：视线从画外收回落到本镜主体上、情绪接续上镜'
+    else:
+        enter = '本镜起：人物已在新场景位置、动作从上镜末态直接接续'
+    emo = str(pf[0])
+    # 出画句按本镜情绪档与动作性质分化，避免全片同一句收尾模板
+    if any(k in emo for k in ('决绝', '忍痛', '刚烈', '暴怒', '气急', '怒', '逼问', '强硬')):
+        leave = '本镜末：发力后的余势慢慢卸掉、重心沉在支撑面上、目光不移开'
+    elif any(k in emo for k in ('惊', '怔', '错愕', '难以置信', '毛骨')):
+        leave = '本镜末：视线重新聚焦、手从半途慢慢收回、留出反应余量'
+    elif any(k in emo for k in ('动容', '痴', '疼', '心软', '眼眶', '温柔', '会心')):
+        leave = '本镜末：手停在半空又轻轻放下、目光落在对方身上不再移开'
+    elif any(k in emo for k in ('戏谑', '促狭', '调侃', '得意', '玩味', '激将')):
+        leave = '本镜末：笑意收住一半、下巴微抬停在原处、等对方的反应'
+    elif any(k in emo for k in ('轻盈', '魂', '梦', '迷离', '出窍')):
+        leave = '本镜末：动作悬在一个未落定的姿态上、衣料仍在缓慢回摆'
+    elif '悬念' in emo or not s.get('line'):
+        leave = '本镜末：画面停在那个细节上、光线与物件继续微动、留出空白'
+    else:
+        # 有台词的文戏：收在对方脸上的反应，而非一律「倾听姿态」
+        leave = '本镜末：目光从对方脸上移开一寸、身体停在这一段情绪收束后的姿态上'
+    return enter, leave
+
+
+def _subject_of(s, D):
+    """表演三拍归属镜：优先说话人，其次第一个在场角色，空镜用画面主体。"""
+    roles = [c for c in s['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
+    sp = s.get('speaker')
+    if sp in roles:
+        return D.ASSETS[sp]['name']
+    if roles:
+        return D.ASSETS[roles[0]]['name']
+    return '画面主体'
+
+
+def direction(s, idx, shots, D, typ='dialogue'):
+    """自动推断一镜的导演决策，返回 dict。idx 为 0-based 全片序号。"""
+    pf = _perf(s, D)
+    prev = shots[idx - 1] if idx > 0 and len(shots) >= idx else None
+    same_scene = prev is not None and prev.get('scene') == s.get('scene')
+    same_roles = prev is not None and set(prev.get('chars') or []) == set(s.get('chars') or [])
+    roles = [c for c in s['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
+    enter, leave = _in_out(s, pf, idx, same_scene, same_roles, D)
+    if idx == 0:
+        motive = '建立镜头：先立住空间与人物关系，让观众知道这一场发生在哪里'
+    elif same_scene and same_roles:
+        motive = '同一场戏往内收一层：把注意力从上镜的动作收到本镜的反应上'
+    elif same_scene:
+        motive = '同一场戏转到另一侧：交代另一方听到后的反应'
+    else:
+        motive = '场景切换承接叙事：用人物动作把上一场的情绪带进新空间'
+    beats = _beats(pf[0])
+    tempo = ('长镜内让呼吸走完一次、三次微变化依次展开，不在中途换气点切碎'
+             if s['dur'] >= 8 else
+             '两次微变化落在中段、末段留出半拍静止，节奏不匀不飘')
+    return dict(
+        subject=_subject_of(s, D),
+        motive=motive,
+        enter=enter,
+        leave=leave,
+        eyeline=_eyeline(s, roles, D),
+        framing=str(pf[4]),
+        camera=_camera_plan(s, pf, typ),
+        light=_light_plan(s),
+        contact=_contact(s, D),
+        beats=beats,
+        tempo=tempo,
+    )
+
+
+def film_text(d):
+    """注入 H3 detailed_description 的紧凑导演阐述（中文、无说话语义、无推拉）。"""
+    b = d['beats']
+    return (f" 镜头调度：{d['motive']}；{d['enter']}；{d['eyeline']}；"
+            f"{d['camera']}；{d['light']}。 "
+            f"表演三拍（{d['subject']}的身体与呼吸）：①{b[0]}；②{b[1]}；③{b[2]}；{d['tempo']}；{d['leave']}。"
+            f" {d['contact']}。")
+
+
+def board_text(d):
+    """注入 02 分镜脚本的逐镜导演阐述（分点、供人工复核）。"""
+    b = d['beats']
+    return (f"- 镜头动机：{d['motive']}\n"
+            f"- 入画 / 出画：{d['enter']}；{d['leave']}\n"
+            f"- 视线与轴线：{d['eyeline']}\n"
+            f"- 摄影：{d['framing']}；{d['camera']}\n"
+            f"- 光影：{d['light']}\n"
+            f"- 物理接触：{d['contact']}\n"
+            f"- 表演三拍（{d['subject']}）：①{b[0]} ②{b[1]} ③{b[2]}\n"
+            f"- 节奏：{d['tempo']}")

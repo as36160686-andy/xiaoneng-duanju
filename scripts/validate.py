@@ -7,6 +7,7 @@
 """
 import io, os, sys, re, json, base64, zipfile
 import data as D
+import film_direction as FD
 from build import (ROOT, h3_prompt, voice_prompt, ref_assets_of,
                    hook_mode, hook_shots, voice_entries, HOOK_MODES,
                    style_line, shot_style_type, ACTION_WORDS, free_speaker_key)
@@ -132,6 +133,17 @@ def check():
     want = set(s['code'] for s in D.SHOTS)
     if files != want:
         errs.append(('TXT', f'缺失={sorted(want-files)} 多余={sorted(files-want)}'))
+
+    # 4e 全局反套模板门：整片不得所有镜都用同一套默认表演三拍（题材通用，不绑定情绪词库）
+    _beats = [FD.direction(x, i, D.SHOTS, D, shot_style_type(x))['beats']
+              for i, x in enumerate(D.SHOTS)]
+    if len(D.SHOTS) >= 4 and all(b == FD.DEFAULT_BEATS for b in _beats):
+        errs.append(('导演决策层', '全片表演三拍 identical=默认档 → 属套模板，须按情绪/镜型分化'))
+    _dirs = [FD.direction(x, i, D.SHOTS, D, shot_style_type(x)) for i, x in enumerate(D.SHOTS)]
+    if len(D.SHOTS) >= 4 and len(set(d['beats'] for d in _dirs)) < 2:
+        errs.append(('导演决策层', '全片表演三拍只有 1 种 → 套模板，须按情绪分化'))
+    if len(D.SHOTS) >= 4 and len(set(d['leave'] for d in _dirs)) < 3:
+        errs.append(('导演决策层', '全片出画句不足 3 种 → 套模板，须按情绪/动作分化'))
 
     tbl = {}
     for s in D.SHOTS:
@@ -269,6 +281,18 @@ def check():
             body = ' '.join(str(s.get(k) or '') for k in ('tag', 'action', 'frame', 'micro'))
             if not any(w in body for w in ACTION_WORDS):
                 errs.append((s['code'], '标 action 档但分镜正文无武打内容（应按内容判镜型）'))
+
+        # 4e) 导演决策层门（v1.6.19）：每镜须有镜头调度/视线轴线/表演三拍/物理接触，
+        # 且与 film_direction 自动推断逐字一致；不得套同一套模板（表演三拍须按情绪命中档）。
+        _idx = next((i for i, x in enumerate(D.SHOTS) if x is s), s.get('no', 1) - 1)
+        _d = FD.direction(s, _idx, D.SHOTS, D, _typ)
+        _expect_film = FD.film_text(_d)
+        if _expect_film.strip() not in t:
+            errs.append((s['code'], '导演决策层未按本镜内容注入（镜头调度/表演三拍/物理接触缺失或错配）'))
+        # 要素门只查稳定结构标记；物理接触措辞随场景变化，已由上面的 film_text 逐字对账覆盖
+        for _k in ('镜头调度：', '表演三拍（', '①', '②', '③'):
+            if _k not in t:
+                errs.append((s['code'], f'H3 缺导演阐述要素「{_k}」'))
 
         # 4a) 段间引导安全模式 v6：音频 pin 已源码关闭 + 合法帧档位 + 非 <d> 区零说话语义
         frames = getattr(D, 'GUIDE_FRAMES', 0)
@@ -425,10 +449,11 @@ def check():
     if os.path.exists(os.path.join(ROOT, '04_分镜图提示词.md')):
         errs.append(('流程', '仍有 04_分镜图提示词.md（五步流程应无分镜图）'))
 
-    # 7) 时长账
-    over = [(s['code'], s['chars_line']) for s in D.SHOTS if s['chars_line'] > 26]
+    # 7) 时长账：单镜口型上限 26 字；合并镜（一镜到底多句）上限 40 字（用户裁定 2026-11-30 晚）
+    over = [(s['code'], s['chars_line']) for s in D.SHOTS
+            if s['chars_line'] > (40 if s.get('merged') else 26)]
     if over:
-        errs.append(('时长账', f'超26字未拆镜: {over}'))
+        errs.append(('时长账', f'超字数未拆镜（单镜>26/合并镜>40）: {over}'))
 
     # 7b) 严格合并门（v1.6.13）：不换场景不换人就不拆镜；能合并而未合并 FAIL
     for a, b in zip(D.SHOTS, D.SHOTS[1:]):

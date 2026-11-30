@@ -144,6 +144,17 @@ def build():
                     f'<td>{esc(s["frame"])}</td><td>{esc(s["line"] or s["tag"])}</td></tr>')
     board_html = ('<table><thead><tr><th>镜号</th><th>场景</th><th>在场</th><th>画面（首帧）</th><th>台词/动作</th></tr></thead><tbody>'
                   + ''.join(rows) + '</tbody></table>')
+    # 逐镜导演阐述（自动推断）：镜头动机/动作接点/视线轴线/摄影/光影/表演三拍
+    import film_direction as FD
+    film_blocks = []
+    for i, s in enumerate(D.SHOTS):
+        d = FD.direction(s, i, D.SHOTS, D, shot_style_type(s))
+        film_blocks.append(f'<details><summary>{esc(s["code"])} · 导演阐述（镜型 {esc(shot_style_type(s))}）</summary>'
+                           f'<pre>{esc(FD.board_text(d))}</pre></details>')
+    board_html += ('<h2>逐镜导演阐述（自动推断 · 一个人代替一个剧组）</h2>'
+                   '<div class="note">镜头动机说明为何切这一镜，入画/出画说明动作接点，'
+                   '视线与轴线保证同场不越轴，表演三拍把情绪拆成身体与呼吸的连续变化。</div>'
+                   + ''.join(film_blocks))
 
     # 资产图提示词卡片（prompts[0:N]）
     asset_cards = []
