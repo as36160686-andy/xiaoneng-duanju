@@ -10,8 +10,10 @@
 
 ```mermaid
 flowchart TD
-    A[输入：剧本 / 小说原文] --> B[立项锁逐项确认<br/>来源·模型·画幅·交付]
-    B --> C[导演风格选择门<br/>点名 / 三候选 / 写实默认]
+    A[输入：剧本 / 小说原文] --> B[立项锁逐项弹卡<br/>九项锁 src=user + 勾选凭证 + 时间戳<br/>写入 data.py 的 LOCK_LEDGER]
+    B -.->|check_locks.py 机检 L1–L7| Bchk{九项锁齐全<br/>无代填?}
+    Bchk -->|否| Bfail[FAIL · 禁止进入写剧本]
+    Bchk -->|是| C[导演风格选择门<br/>点名 / 三候选 / 写实默认]
     C --> D["唯一真相源 _构建/data.py<br/>SYNOPSIS 七要素 + 镜头表 + 资产表<br/>+ LOOK_PHASE 阶段外观 + 整数秒时长"]
     D --> E[perf_data.py<br/>逐镜表演五元组]
     D --> F[build.py 生成六产物]
@@ -35,9 +37,10 @@ flowchart TD
     G5 --> J[director_pack.py]
     J --> K["导出导演包 .mmxpack.zip<br/>提示词 + 时长 + 帧数 + 空素材槽<br/>+ 段级 continuityFromPrev"]
 
-    I --> L[validate.py 确定性质量门]
+    I --> L[validate.py 确定性质量门<br/>首门=立项锁九项凭证]
     K --> L
     L -->|EXIT=0 才交付| I
+    L -.->|锁台账 FAIL| Bfail
 
     K --> M[导入 ComfyUI 导演台]
     M --> N[逐镜上传资产图与参考音频]
@@ -135,7 +138,7 @@ LOOK_PHASE = {
 
 ### 8. 确定性质量门
 
-`scripts/validate.py` 覆盖：六段齐全、整数秒 4–10s、一镜到底、段内槽位对齐、台词逐字、口型锁、参考音频仅定义一次、五视图格式、禁用字段、段间引导三门、道具连续性、跨镜阶段外观、英文残留、HTML 六标签 / 布局 / 主题门、导演包门与**段级同场景引导门**。任一失败退出码非 0。
+`scripts/validate.py` 首门是**立项锁九项凭证门**：九项锁须 `src=user` + 用户勾选凭证 `ev` + 时间戳 `ts`，缺项 / 代填 / 无凭证 / 值域非法即 FAIL（`check_locks.py` 提供 `--format` 模板、`--self-test` 自测、`python check_locks.py <md>` 单文件检查）。其余覆盖：六段齐全、整数秒 4–10s、一镜到底、段内槽位对齐、台词逐字、口型锁、参考音频仅定义一次、五视图格式、禁用字段、段间引导三门、道具连续性、跨镜阶段外观、英文残留、HTML 六标签 / 布局 / 主题门、导演包门与**段级同场景引导门**。任一失败退出码非 0。
 
 ---
 
@@ -189,7 +192,8 @@ xiaoneng-duanju/
 │   ├── build.py                   # 六产物 + 逐镜 txt 生成器
 │   ├── build_board.py             # 六标签离线看板生成器
 │   ├── director_pack.py           # .mmxpack.zip 导演包生成器（段级引导开关）
-│   └── validate.py                # 全量确定性校验器
+│   ├── check_locks.py             # 立项锁九项凭证机检（L1–L7）
+│   └── validate.py                # 全量确定性校验器（首门=立项锁门）
 ├── assets/project_template/       # 新项目数据模板（data.py / perf_data.py / asset_observer.py）
 ├── dist/                          # 版本分发包
 └── references/

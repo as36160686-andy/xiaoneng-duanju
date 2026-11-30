@@ -8,6 +8,10 @@
 import io, os, sys, re, json, base64, zipfile
 import data as D
 from build import ROOT, h3_prompt, voice_prompt, ref_assets_of
+try:
+    import check_locks
+except ImportError:
+    check_locks = None
 
 SIX = ['subject_definitions:', 'summary:', 'retention_analysis:', 'detailed_description:',
        'overall_soundscape:', 'non_diegetic_music:']
@@ -20,6 +24,22 @@ def check():
     errs = []
     roles = {n for n, a in D.ASSETS.items() if a['type'] == '角色'}
     txt_dir = os.path.join(ROOT, '逐镜投喂')
+
+    # -1) 立项锁台账门（开工硬门机检，v1.6.11）：九项锁须 user 勾选 + 凭证 + 时间戳。
+    #     台账取 data.py 的 LOCK_LEDGER 常量；无常量则回退读项目根 00_立项包.md。
+    #     check_locks.py 未随项目部署时，按缺机检能力 FAIL，不允许静默跳过。
+    _ledger = getattr(D, 'LOCK_LEDGER', None)
+    if not _ledger:
+        _p = os.path.join(ROOT, '00_立项包.md')
+        _ledger = io.open(_p, encoding='utf-8').read() if os.path.exists(_p) else None
+    if check_locks is None:
+        errs.append(('立项锁', '缺 check_locks.py，无法机检九项锁凭证（禁止跳过立项锁门）'))
+    elif not _ledger:
+        errs.append(('立项锁', '缺 LOCK_LEDGER 台账（data.py 常量或 00_立项包.md）——无台账=无法证明锁来自用户'))
+    else:
+        _lp, _lf, _lw = check_locks.audit_text(_ledger)
+        for _m in _lf:
+            errs.append(('立项锁', _m))
 
     # 0) 00 故事梗概（创作初衷锚点）
     sy = getattr(D, 'SYNOPSIS', None)

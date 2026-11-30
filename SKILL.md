@@ -1,6 +1,6 @@
 ---
 name: xiaoneng-duanju
-version: "1.6.10"
+version: "1.6.11"
 agent_created: true
 description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段剧本/小说改编为可直接投喂的短剧提示词包，最终以单文件离线 HTML 工作台交付。规则底座继承 v8-manju-laoli（立项锁系统 / 剧本六阶段 / 画风库 / 角色设定图资产 / 镜头语言 / 质量门），产出管线为「资产图直接参考生视频」六产物：00故事梗概（创作初衷锚点，全剧不得偏离）→ ①剧本（开场 2–3 镜画外旁白钩子：先抛结论再发问）→ ②分镜脚本 → ③资产图提示词（Qwen Image 2.1 文生图）→ ④音色参考提示词（Qwen3-TTS VoiceDesign 节点格式）→ ⑤H3 视频提示词（MiniMax H3 V8 Ref2VA，资产图作参考图；参考音频按 H3 无映射模式写 `<audio N>`、只在 subject_definitions 开头定义一次、正文靠说话人 ID `(SN)` 自动绑定不再手动 @、每镜整数秒 4–10s（一镜一段不合并）；H3 占位符按本镜出现顺序从 1 重排（<Subject 1>/<Picture 1>、2、3…，每镜重新起排；音频按定义行占 audio 1/2/3）；看板头部「导出导演包」一键生成 .mmxpack.zip（全镜提示词/时长/素材空槽导入导演台，逐镜上传资产即可；段级 continuityFromPrev 按「同场景连续才开、换场关」写入，避免上一场景串入下一段）；跨镜视觉连续性（v1.6.7：LOOK_PHASE 按镜号阶段覆盖角色外观，防受伤/换装/道具穿帮）；段间引导安全模式 v6：① 导演台源码关音频 pin（PIN_CONTINUITY_AUDIO=False）；② 引导 5 帧 + 非 <d> 区零说话语义 + 台词限时收尾（说完点=总时长−段尾定格 1.7s，上段结尾闭口→下段 pin 到安静画面），已实测根治重复尾字与开头/结尾乱说话）→ HTML 六标签工作台（t0 故事梗概 + t1..t5 五步产物 + 一键复制 + 深浅主题切换（头部按钮/localStorage 记忆/无闪烁初始化），看板格式已锁定）。已取消分镜图环节（资产图→分镜图耗时且未解决需求）。内置写实风格底、角色设定图（3:4 上下分区五视图）、双人镜说话人锁定与对口型、画外旁白出声不出镜、逐镜表演（情绪/表情/眼神/微变）、镜头语言、一键复制。内置 20 位导演风格镜片与情绪微表演/打戏/类型片技巧库：调用时先向用户询问或按剧情自动选择风格，再转译为可执行参数注入提示词（风格名不进正文、写实底与推镜≤15%硬门不变）。触发场景：短剧/漫剧改编、分镜脚本、资产图提示词、Qwen3-TTS 音色参考提示词、MiniMax H3 参考图生视频提示词、可复制的离线 HTML 看板。用户说「用 xiaoneng-duanju 做短剧」「改编成短剧工作台」或贴剧本要求走资产图生视频管线时触发。"
 ---
@@ -11,7 +11,7 @@ description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段�
 
 ## 一、执行规则（AI 必读）
 
-1. **开工硬门（继承 V8）**：收到短剧需求，先逐项弹卡取得用户对全部立项锁的勾选，写入 `<!-- LOCK-LEDGER -->` 台账，跑锁台账检查 FAIL 清零后才进入 P1。禁止代填、禁止「按推荐走」跳过。锁项与适配口径见 `references/v8-inheritance.md`。
+1. **开工硬门（继承 V8 · v1.6.11 起脚本强制）**：收到短剧需求，先逐项弹卡取得用户对全部立项锁的勾选，把九项锁写进项目 `_构建/data.py` 的 `LOCK_LEDGER` 常量（台账块格式见模板，或 `--format` 取），九项须 `src=user` + `ev` 用户勾选凭证 + `ts` 日期。**禁止代填、禁止「按推荐走」跳过**。`scripts/check_locks.py` 机检九项，`scripts/validate.py` 交付门第一道就是锁台账门：缺台账 / 缺项 / src≠user / 无凭证 / 无时间戳 / 值域非法 / 重复锁项 → FAIL，错误数非 0 不予交付。锁项与适配口径见 `references/v8-inheritance.md`。
 1b. **第零步 · 导演风格选择门（新增，不可跳过）**：锁台账过后、写剧本之前，必须确定本片导演风格与技巧：
    - **用户点名风格/导演** → 直接用（`python scripts/select_director.py --style <slug>` 取参数块）。
    - **用户未指定** → 用 `python scripts/select_director.py --script "<剧本或梗概>"` 得到 3 个候选，向用户询问「选哪个：A / B / C / 保持写实默认？」；用户说"你定"则取第 1 候选。
@@ -21,7 +21,7 @@ description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段�
 3. **管线不可跳步**：六产物必须顺序产出。先在 `SYNOPSIS` 写死创作初衷锚点，再写剧本开场钩子与分镜脚本；资产图提示词随分镜脚本写，H3 提示词在资产图规格定稿后写。禁止先写 H3 再倒推资产图。无分镜图环节。
 4. **单一真相源**：所有产物由 `_构建/data.py`（数据，含 `SYNOPSIS` / 导演风格 / 开场钩子镜）+ `perf_data.py`（表演）一次生成，禁止在 md 里手改。改数据 → 重建全部。
 5. **脚本工作目录**：所有命令在 `_构建/` 下执行；脚本模板在 `scripts/`，新项目先复制 `assets/project_template/` 到项目 `_构建/` 再改数据。
-6. **交付前总检**：跑 `scripts/validate.py`，台词逐字覆盖 / 角色设定图格式 / 口型锁定 / 表演镜头 / 禁用字段 / HTML 同步 全绿才可交付。
+6. **交付前总检**：跑 `scripts/validate.py`，**立项锁台账门（首门）** + 台词逐字覆盖 / 角色设定图格式 / 口型锁定 / 表演镜头 / 禁用字段 / HTML 同步 全绿才可交付。开工前也可单独跑 `python scripts/check_locks.py <立项包.md>` 或 `python scripts/check_locks.py --self-test` 自检。
 6b. **跨镜视觉连续性铁律（用户裁定 2026-11-30，不止道具）**：跨段穿帮不只是道具消失，还包括**身体特征（受伤/伤痕）、衣着换装（数年后）、手持物（只在某段出现）、站位朝向、场景空间**。根因是角色外观只写一份 `LOOK/IMGFX` 基准，H3 把"受伤后仍写旧身体特征全程保留"这类旧特征持续画进后续镜。**做法**：在 `data.py` 用 `LOOK_PHASE = {角色号: [(起始镜号, IMGFX覆盖或None, LOOK覆盖或None), ...]}` 按镜号登记后期外观，主体定义与 retention 统一走 `imgfx_of(s,n)`/`look_of(s,n)`（模板已内置，空表=全片基准）。受伤镜示例 `1: [(12, "…左颊带伤…", "…左颊带伤…"), (48, "…后期正装…", "…后期正装…")]`；手持物阶段示例 `3: [(8, None, "…（不持该物件）")]`。同时保证 `scene` 与 `frame` 空间词一致（卧室镜不得写"院中"）。`scripts/validate.py` 有通用门：登记了 LOOK_PHASE 的角色，主体定义残留过期外观词或 retention 未用本阶段锚即 FAIL。道具门（props 正文须提及）+ 英文残留门一并保用。
 6c. **段内占位符重编号 + 导演包导出（用户裁定 2026-11-30）**：`<Subject N>` / `<Picture N>` 不再用资产图全局号，改按**本镜出现顺序**从 1 递增，每镜重新从 1 开始（示例镜引用资产[12,15] → `<Subject 1>`=场景A（来自 `<Picture 1>`）、`<Subject 2>`=道具B（来自 `<Picture 2>`）；下一镜再从 1 起）。`(SN)` 说话人 ID 同步跟随本镜槽位；参考音频按定义行顺序占 audio 1/2/3（导演台音频槽与图片槽独立，每镜≤3）。`build.py`/`build_variants.py` 统一在 `renumber_h3(text, refs)` 里做后处理：上一段复现区引用了本镜未挂载的主体时退化为纯名称，禁止留下未定义的 `<Subject N>`。`scripts/validate.py` 门：定义号/retention 号必须恰为 1..N、`(SN)` 与主体号一致、音频槽连续 1..k。看板头部「导出导演包」按 3.1 第10条生成 .mmxpack.zip，素材槽留空；这是把提示词批量送进导演台的正式通道，不再逐镜粘贴。
 6d. **段级段间引导原则（用户裁定 2026-11-30，v1.6.9）**：导演包的段级 `continuityFromPrev`（导演台 UI「引用上段」）不得一律留空——**前后段不同场景（换场）或首镜一律 `false`，只有同场景连续镜才 `true`**，避免上一场景的画面 pin 进下一段造成串场。判定与提示词引导段共用 `shot_guide(s)`：全局开 + `dur≥6s` + 非首镜 + **前镜 `scene` 与本镜相同**（用户选「同场景即连续」口径；景别/机位变化不额外关闭）。`director_pack.py` 每段写显式布尔（不写 null，null 在导演台会被当成默认开），`group.json` 与 `timeline.json.segments[]` 同步；`scripts/validate.py` 导演包门逐段对账 `shot_guide(s)`，并对换场镜仍为 true 的情况 FAIL。旧项目模板无场景字段时 `shot_guide` 回退为不额外拦截。
@@ -124,16 +124,17 @@ description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段�
 
 - **H3 投喂原文格式**：中文正文 + 英文协议占位符。六段式（见第四节 6）；定义行 `<Subject N>=名：描述（来自 <Picture N>）`（N=本镜槽位）、正文 `<Subject N>（SN）` x==N；台词逐字进 `<d>[Chinese] …</d>`。详见 `references/prompt-formats.md`。
 - **音色格式**：英文短语逗号分隔、句末句号，词表取插件 `constants.py` 的 `VOICE_DESC_MAP`；H3 中 `<audio N>`（H3 无映射模式占位符）仅作为声音参考。详见 `references/prompt-formats.md` 第三节。
-- **H3 校验器**：本 skill 验收走 `scripts/validate.py`（六段齐全 / 整数秒 4–10s + DUR_BY_NO / 一镜到底 / 段内槽位对齐 / 台词逐字 / 口型锁 / 参考音频仅作声音参考 / 音色拼接顺序 / 表演镜头 / 五视图 / 禁用字段 / 段间引导 v6 三门 / 道具连续性 / 英文残留 / HTML 同步 / 导演包导出门 + 段级同场景引导门）。不走 V8 `validate_prompt.py` 的 H 系列 WARN 标准（那是 Seedance/T2VA 口径）。
+- **H3 校验器**：本 skill 验收走 `scripts/validate.py`（**立项锁九项凭证门** / 六段齐全 / 整数秒 4–10s + DUR_BY_NO / 一镜到底 / 段内槽位对齐 / 台词逐字 / 口型锁 / 参考音频仅作声音参考 / 音色拼接顺序 / 表演镜头 / 五视图 / 禁用字段 / 段间引导 v6 三门 / 道具连续性 / 英文残留 / HTML 同步 / 导演包导出门 + 段级同场景引导门）。不走 V8 `validate_prompt.py` 的 H 系列 WARN 标准（那是 Seedance/T2VA 口径）。
 - **时长账**：每镜独立整数秒 4–10s（工作流只收整数秒、一镜一段不合并），按台词字数+动作铺陈+情绪顶点写入 `DUR_BY_NO`；≤5s 关引导、≥6s 开引导、≥8s 长镜一镜到底。台词 ≤22 字舒适、23–26 字偏紧（实测口型）、>26 字必须拆镜。长镜是单一分镜贯穿整段（允许），不是合并多个分镜。
 
 ## 六、资源索引
 
+- `scripts/check_locks.py` — **立项锁机检**：九项锁台账（src=user + 凭证 + 时间戳）举证检查，`--format` 出台账模板 / `--self-test` 正负自测 / `python check_locks.py <md>` 查单文件；`validate.py` 直接 import 其 `audit_text()` 作为交付首门。
 - `scripts/select_director.py` — **导演风格选择门**：`--script "剧情"` 自动匹配候选+询问话术 / `--style <slug>` 输出可粘贴参数块 / `--list` 列全部 20 位
 - `scripts/build.py` — 通用六产物生成器（读项目 `_构建/data.py`，含故事梗概 / 开场钩子旁白 / 风格覆盖层注入）
 - `scripts/build_board.py` — 通用 HTML 工作台生成器（**6 标签：t0 故事梗概 + t1..t5 + 一键复制（clipboard 兜底）+ 深浅主题切换（localStorage 记忆）+ 导出导演包按钮**，格式锁定见 3.1）
 - `scripts/director_pack.py` — 导演包生成器，输出与导演台 `director/pack.py` 对齐的 `.mmxpack.zip`（每镜提示词/时长/帧数/空素材槽 + 完整 timeline + 段级 `continuityFromPrev` 同场景引导开关）；`build_board.py` 内嵌其 base64
-- `scripts/validate.py` — 全量校验器（故事梗概锚点 / 开场钩子 / 导演风格转译 / 六段式 / 图号对齐 / 口型 / 参考音频 / 音色拼接 / 表演 / 五视图 / 禁用字段 / HTML 六标签同步）
+- `scripts/validate.py` — 全量校验器（立项锁九项门 / 故事梗概锚点 / 开场钩子 / 导演风格转译 / 六段式 / 图号对齐 / 口型 / 参考音频 / 音色拼接 / 表演 / 五视图 / 禁用字段 / HTML 六标签同步）
 - `assets/project_template/` — 新项目数据模板（data.py 含 SYNOPSIS / DIRECTOR_STYLE / STYLE_OVERRIDE / OBS_CHAR/OBS_SCENE/OBS_PROP/IMGFX/VOICE_DESC/VOICE_LABEL（含 0=旁白）/ 开场钩子镜 / GUIDE_FRAMES=5+CONTEXT_FRAME_CHOICES+AUDIO_PIN_DISABLED+FPS+REPRO_SEC+OVERLAP_SEC+OVERLAP_TC 段间引导 v6 配置 / DUR+DUR_BY_NO+shot_guide 整数秒时长与同场景段级引导门 / PROP_KEYWORDS 道具连续性 / perf_data.py / asset_observer.py）
 - `references/v8-inheritance.md` — V8 继承内容索引（锁系统 / 六阶段 / 画风库 / 子引擎路径）
 - `references/i2va-pipeline.md` — 六产物管线 SOP（00 故事梗概 + 五步）+ Ref2VA 资产参考生视频

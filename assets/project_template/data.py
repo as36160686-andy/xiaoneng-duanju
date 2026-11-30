@@ -19,6 +19,23 @@ ASPECT = "16:9"
 DUR = 4.5
 EPISODE_TITLE = {1: "第一集标题", 2: "第二集标题"}
 
+# ---------- 立项锁台账（开工硬门 · 九项必填，validate.py 交付门机检）----------
+# ★ 下方是「格式样例」，不是你的真实勾选！开工必须逐项弹卡问用户，把用户勾选原文
+#   填进 ev（含「」/勾选/用户回等凭证标记）、ts 填实际日期；src 只能是 user。
+#   缺项 / src=default / 无凭证 / 无时间戳 → validate.py FAIL，不允许交付。
+#   也可另建 00_立项包.md 写同样台账；本常量优先。机检：python check_locks.py --self-test
+LOCK_LEDGER = """<!-- LOCK-LEDGER:BEGIN -->
+[LOCK] name=SRC | value=改编（示例，按用户原话改） | src=user | ev=卡片勾选「改编（需原著）」 | ts=2026-01-01T09:00
+[LOCK] name=MODEL | value=MiniMax H3 V8 Ref2VA | src=user | ev=卡片勾选「MiniMax H3 V8 Ref2VA（本管线固定）」 | ts=2026-01-01T09:00
+[LOCK] name=ASPECT | value=16:9 | src=user | ev=卡片勾选「16:9 横屏」 | ts=2026-01-01T09:00
+[LOCK] name=DELIVERY | value=单文件 HTML 工作台 | src=user | ev=卡片勾选「单文件 HTML 工作台（本管线固定）」 | ts=2026-01-01T09:00
+[LOCK] name=SEAM | value=末 0.5 秒定格收势 | src=user | ev=卡片勾选「末 0.5 秒定格收势」 | ts=2026-01-01T09:00
+[LOCK] name=CHAR_BOARD | value=3:4 上下分区五视图 | src=user | ev=卡片勾选「3:4 上下分区五视图（本管线固定）」 | ts=2026-01-01T09:00
+[LOCK] name=SCENE | value=镜头视角空镜一张 | src=user | ev=卡片勾选「镜头视角空镜（本管线固定）」 | ts=2026-01-01T09:00
+[LOCK] name=STYLE | value=真实写实风格 | src=user | ev=卡片勾选「真实写实风格（本管线固定）」 | ts=2026-01-01T09:00
+[LOCK] name=CONFIRM | value=自动续跑 | src=user | ev=卡片勾选「自动续跑」 | ts=2026-01-01T09:00
+<!-- LOCK-LEDGER:END -->"""
+
 # ---------- 00 故事梗概（创作初衷锚点，必填；全剧不得偏离）----------
 # 生成 00_故事梗概.md 与看板 t0 标签；改剧情先改这里，再重建全部产物。
 # structure / arcs / redlines 均为 (标题, 描述) 或字符串列表。

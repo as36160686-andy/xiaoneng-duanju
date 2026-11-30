@@ -7,7 +7,7 @@
 | 能力 | V8 原文路径（相对 `C:/Users/36160/.workbuddy/skills/v8-manju-laoli/`） | 在本 skill 的用途 |
 |---|---|---|
 | 立项锁系统 | `short-drama-director/SKILL.md`（锁系统章节） | 开工九项锁的定义、台账格式、`check_locks.py` |
-| 锁台账检查 | `short-drama-director/scripts/check_locks.py` | 台账 FAIL 清零（模型锁在本管线固定为 H3 I2VA） |
+| 锁台账检查 | 本 skill `scripts/check_locks.py`（v1.6.11 内置精简版，源自 `short-drama-director/scripts/check_locks.py`） | 九项锁 src=user + 凭证 + 时间戳机检，`validate.py` 交付首门；V8 原脚本在 `v8-manju-laoli` 目录，本管线不依赖它 | |
 | 剧本六阶段 | `sd-script-engine/SKILL.md` + `references/` | P1 编剧链、五席圆桌、台词拟人化 |
 | 台词诊断/语速 | `short-drama-director/references/dialogue-doctor-7d.md`、`dialogue-speed-check.md`、`duration-and-pacing-law.md` | 台词字数与时长账（本管线 4.5s/镜） |
 | 画风库 | `short-drama-director/references/style-bible/`（8 份：director-param-library / director-style-catalog-74 / style-lock-protocol 等） | 画风锁 I 的候选卡；本管线默认写实风格，用户另选时查库 |
