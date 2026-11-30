@@ -57,45 +57,49 @@ SYNOPSIS = {
 DIRECTOR_STYLE = None
 STYLE_OVERRIDE = None
 
-# ---------- 段间引导安全模式 v6（用户实测裁定 · 5 帧口径）----------
-# 故障链与根治（三条，已实测相邻两镜乱说话解决）：
-# ①【重复尾字】根因在导演台源码把上段末尾【音频】latent pin 进本段开头（窗口写死 24 帧=1.0s）。
-#    根治：在导演台 executor_core.py 打补丁 PIN_CONTINUITY_AUDIO=False 全局关闭音频 pin、保留视频 pin。
-#    补丁后裁切不再需要 >1.0s；GUIDE_FRAMES=5（合法档位 (5,22,39,56)，裁切 0.208s）即可。
-# ②【开头乱说话·提示词层】H3 只认 <d> 驱动说话；非 <d> 区出现说话语义词（含否定式）会激活说话意图
-#    却无内容可念 → 自编。v5 起 summary/复现区/段尾/soundscape 全改纯正向画面描述，说话语义只在 <d>。
-# ③【开头/结尾乱说·物理层】视频 pin 把上段结尾「张嘴说话」的画面钉进本段开头，H3 见说话视觉即自编。
-#    v6 解法：段首 5 帧静止复现区 + 引导镜台词加显式时间窗（说完点=总时长-段尾定格，首尾相接），
-#    上段结尾安静定格 → 下段 pin 到安静画面，切断自编链。时间窗句紧跟 <d> 属台词区，不触发门②。
-# 配置：GUIDE_FRAMES=5 / FPS=24 / REPRO_SEC=0.208 / OVERLAP_TC=00:00.208 / OVERLAP_SEC=1.7（段尾定格）。
-#   GUIDE_FRAMES=0 关闭引导；合法档位 (5,22,39,56)，非法档位校验 FAIL。
+# ---------- 段间引导：全局默认关闭（用户裁定 2026-11-30，v1.6.13）----------
+# 实测段间引导仍会带来尾帧/首帧叠加与声音错乱，故默认全关：
+#   GUIDE_FRAMES=0、导演包 continuityEnabled=false、全段 continuityFromPrev=false、
+#   H3 不写复现区/时间窗/段尾定格，每镜都是干净独立镜。
+# 衔接顺滑靠前端规则保证：同场景同人物严格合并成一镜（见 shot_merge.py），
+# 同场景不推拉、换场按剧情需要才用推拉（≤15%）。
+# 如确需重新开启：GUIDE_FRAMES 取合法档位 5/22/39/56，并给需要引导的镜显式写 guide=True；
+# 导演台源码 PIN_CONTINUITY_AUDIO=False 的补丁仍是前置条件。
 FPS = 24
 CONTEXT_FRAME_CHOICES = (5, 22, 39, 56)     # 导演台 snap_context_frames 合法档位
-GUIDE_FRAMES = 5
-AUDIO_GUIDE_FRAMES = 24                      # 导演台写死的音频引导窗口（补丁已关闭该 pin）
+GUIDE_FRAMES = 0
+AUDIO_GUIDE_FRAMES = 24                      # 导演台写死的音频引导窗口（仅留档，已不参与 pin）
 AUDIO_GUIDE_SEC = AUDIO_GUIDE_FRAMES / FPS
 AUDIO_PIN_DISABLED = True                    # 源码补丁位；False 时校验要求裁切 > 音频窗口
 SILENCE_MARGIN = 0.0
-REPRO_SEC = round(GUIDE_FRAMES / FPS, 3) if GUIDE_FRAMES else 0.0   # 0.208（对齐 5 帧裁切）
-OVERLAP_SEC = 1.7 if GUIDE_FRAMES else 0.0   # 段尾定格 1.7s（覆盖下段引导，保证 pin 到安静区）
-OVERLAP_TC = f"00:{int(REPRO_SEC):02d}.{int(round((REPRO_SEC % 1) * 1000)):03d}"  # 00:00.208
+REPRO_SEC = round(GUIDE_FRAMES / FPS, 3) if GUIDE_FRAMES else 0.0   # 0
+OVERLAP_SEC = 1.7 if GUIDE_FRAMES else 0.0   # 0
+OVERLAP_TC = f"00:{int(REPRO_SEC):02d}.{int(round((REPRO_SEC % 1) * 1000)):03d}"  # 00:00.000
 
-# ---------- 整数秒时长（工作流只收整数秒，一镜一段不合并）----------
+# ---------- 导演包默认分辨率 / 画面比例（看板导出时可下拉覆盖）----------
+# PACK_ASPECT 合法值：1:1 (方形)/2:3 (竖版照片)/3:2 (横版照片)/3:4 (竖版标准)/
+#   4:3 (标准)/9:16 (竖屏)/16:9 (宽屏)/21:9 (超宽)
+# PACK_MEGAPIXELS 合法值：H3 官方 16:9 表全 14 档 0.2/0.3/0.4/0.5/0.6/0.7/0.8/0.9/0.98/1.0/1.2/1.5/1.8/2.0；
+#   默认 16:9+0.4MP=864×480（与既有磁盘包字节一致）。
+PACK_ASPECT = '16:9 (宽屏)'
+PACK_MEGAPIXELS = 0.4
+
+# ---------- 整数秒时长（工作流只收整数秒，合并后单一分镜一段）----------
 # 每镜时长可不同（4/5/6/8/10s），按台词字数+动作铺陈+情绪顶点分配；H3 帧网格 17k+5@24fps 由导演台对齐。
-# ≥6s 开引导、≤5s 关引导（短镜上来就说，避开引导物理占用）。DUR_BY_NO 为单一真相源，缺省值 DUR 兜底。
+# 严格合并：同集/同场景/同人物集合/同说话人 + 合并后 ≤10s + 台词 ≤26 字 → 必须合并成一镜；
+# 说话人不同绝不合并（一段两个声音会错乱）。合并由 shot_merge.merge_shots 在派生字段阶段完成。
 DUR = 4
 DUR_BY_NO = {}                               # {镜号: 整数秒}，空则全镜用 DUR
 GUIDE_MIN_DUR = 6
 def shot_guide(s):
-    """本镜是否启用段间引导：全局开 + dur 达门槛 + 非首镜 + 与前镜同场景（连续场景）。
-    换场/不同场景一律关闭（防上一场景画面 pin 进本段）；导演包段级
-    continuityFromPrev 与提示词引导段共用此判定。"""
-    if not (bool(GUIDE_FRAMES) and s.get('dur', DUR) >= GUIDE_MIN_DUR and s.get('no', 1) > 1):
+    """全局默认关闭：GUIDE_FRAMES=0 或本镜未显式 guide=True → False。
+    仅在显式重新开启引导时，才检查 dur 门槛与前镜同场景。"""
+    if not GUIDE_FRAMES or not s.get('guide'):
+        return False
+    if s.get('dur', DUR) < GUIDE_MIN_DUR or s.get('no', 1) <= 1:
         return False
     _prev = next((x for x in SHOTS if x.get('no') == s.get('no') - 1), None)
-    if _prev is None:
-        return True  # 数据未提供前镜时不额外拦截
-    return _prev.get('scene') == s.get('scene')
+    return _prev is None or _prev.get('scene') == s.get('scene')
 
 # 道具连续性：props 挂载的道具必须在正文被提及，否则 H3 可能凭空画出。
 # 值为该道具的正文关键词任一命中即可；开场钩子蒙太奇（意象预告）豁免。
@@ -269,7 +273,7 @@ def S(ep, chars, scene, props, frame, action, speaker=None, line="", tag=""):
 S(1, [], 3, [4], "中远景，简洁室内旧木桌与旧信，窗户天光", "信纸被风翻动一角，砚台静置", 0, "有个人，把一句承诺当真了。", "开场钩子·旁白")
 S(1, [], 3, [4], "近景，旧信与砚台并置，窗户冷光", "冷光扫过泛黄纸页", 0, "他到底失去了什么？", "开场钩子·旁白")
 
-S(1, [1], 3, [4], "中远景正面，角色甲低头读信、左袖压住纸页，窗户天光", "缓缓合上信纸，目视前方不抬头", 1, "我自会试上一试。")
+S(1, [1], 3, [4], "近景正面，角色甲低头读信、左袖压住纸页，窗户天光", "缓缓合上信纸，目视前方不抬头", 1, "我自会试上一试。")
 S(1, [1, 2], 3, [], "中景双人，角色甲与角色乙隔桌相对，旧信与窗户为背景", "角色乙探身凑近，角色甲抬头迎上目光", 2, "你倒是有胆。")
 S(2, [1], 3, [], "特写，角色甲指尖在信封轻叩、室内空寂", "指尖在信封轻叩一下", None, "", "无台词·沉思")
 
@@ -282,14 +286,27 @@ HOOK_PERF = [
  ("悬念铺设", "无人物，空镜静穆", "视线落向旧信与砚台", "信纸微动、光线轻移", "中远景稳定机位、平视、浅景深"),
  ("悬念抛出", "无人物，冷光肃杀", "视线停在泛黄纸页", "冷光沿纸面滑过、无跳切", "近景固定机位、平视、浅景深"),
 ]
-PERF = {i: p for i, p in enumerate(HOOK_PERF, 1)}
+PERF_RAW = {i: p for i, p in enumerate(HOOK_PERF, 1)}
 for i, p in enumerate(_PERF_BASE.values(), 1):
-    PERF[i + len(HOOK_PERF)] = p
+    PERF_RAW[i + len(HOOK_PERF)] = p
 for i, s in enumerate(SHOTS, 1):
     s['no'] = i
     s['code'] = f"E{s['ep']}-S{i:02d}"
     # 整数秒时长：DUR_BY_NO 单一真相源（可空），缺省用 DUR；必须整数且 4–10s。
     s['dur'] = DUR_BY_NO.get(i, DUR)
     assert isinstance(s['dur'], int) and 4 <= s['dur'] <= 10, f"{s['code']} 时长非法 {s['dur']}"
-    s['emotion'], s['expression'], s['eyes'], s['micro'], s['camera'] = PERF[i]
+    s['emotion'], s['expression'], s['eyes'], s['micro'], s['camera'] = PERF_RAW[i]
     s['chars_line'] = len(s['line'].replace('「', '').replace('」', '')) if s['line'] else 0
+
+# ---------- 严格合并 + 同场景去推拉（派生，单一真相源 SHOTS）----------
+from shot_merge import merge_shots, strip_push, is_push_camera
+SHOTS, _ORIG_TO_NEW = merge_shots(SHOTS)
+PERF, DUR_BY_NO = {}, {}
+for i, s in enumerate(SHOTS, 1):
+    p = PERF_RAW[s['_orig_no']]
+    s['emotion'], s['expression'], s['eyes'], s['micro'], s['camera'] = p
+    # 同场景镜固定机位；换场首镜按剧情需要保留原运镜
+    if i > 1 and SHOTS[i - 2]['scene'] == s['scene']:
+        s['camera'] = strip_push(s['camera'])
+    PERF[i] = (s['emotion'], s['expression'], s['eyes'], s['micro'], s['camera'])
+    DUR_BY_NO[i] = s['dur']

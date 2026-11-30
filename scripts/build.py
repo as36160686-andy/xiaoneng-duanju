@@ -232,7 +232,8 @@ def style_line():
     # 顺序固定：镜头 → 光色 → 剪辑 → 表演；ai 偏向是生成流程约束，不写进单镜正文
     parts = [f"{k}：{ov[k]}" for k in ('camera', 'light', 'edit', 'perf') if ov.get(k)]
     return (base + "\n导演风格要求（按下列可执行参数体现，不写风格名）："
-            + "；".join(parts) + "。仍保持真实实拍质感；景别与运镜以本镜正文的镜头描述为准，推镜占比 ≤15%。")
+            + "；".join(parts) + "。仍保持真实实拍质感；景别与运镜以本镜正文的镜头描述为准，"
+            "同场景固定机位禁推拉，换场按剧情需要才用推拉且占比 ≤15%。")
 
 
 def _guide_cfg():
@@ -284,7 +285,8 @@ def guide_tail(s):
     v6：音频 pin 已源码关闭；5 帧视频 pin 只需段尾留安静定格供下段复现。短镜（关引导）走普通收势。"""
     frames, sec, _, fps, audio_sec, margin, _ = _guide_cfg()
     if not shot_guide(s):
-        return " 末 0.5 秒画面定格收势。"
+        # 引导已全局关闭：不再给独立镜加 0.5s 定格，避免每镜尾部出现卡顿感
+        return ""
     return (f" 末 {sec} 秒画面收势定格：姿态/表情/视线/道具位置/光线全部保持不变，"
             f"只有环境底噪平稳延续，供下一段 {frames} 帧引导帧复现"
             f"（音频由本段全新生成、不续接，下段裁切 {frames/fps:.3f}s 只承接安静的定格画面）。")
@@ -350,15 +352,20 @@ def h3_prompt(s):
     else:
         ctext = "、".join(f"<Subject {n}>" for n in cited[:-1]) + f" 与 <Subject {cited[-1]}>"
     e, ex, ey, micro, cam = perf(s)
+    _shots = getattr(D, 'SHOTS', [])
+    _prev = _shots[s['no'] - 2] if s['no'] > 1 and len(_shots) >= s['no'] else None
+    same_scene = _prev is not None and _prev.get('scene') == s.get('scene')
+    act_label = "一镜内连续完成多段动作" if s.get('merged') else "一镜一完整动作"
     frames, sec, tc, _, audio_sec, margin, repro_sec = _guide_cfg()
     if shot_guide(s):
         summary = (f"[video continuation + reference generation] 视频引用 {ctext}，"
-                   f"{scene_of(s)}里的一场{e}，{s['dur']} 秒单镜、一镜一完整动作；"
+                   f"{scene_of(s)}里的一场{e}，{s['dur']} 秒单镜、{act_label}；"
                    f"段首 {repro_sec} 秒为静止画面复现区，新画面与新动作自 {tc} 起；"
                    f"段末 {sec} 秒画面定格收势（音频由本段全新生成不续接，下段 {frames} 帧只承接安静定格画面）。")
     else:
+        cont = "，与上一镜同场景连续、固定机位衔接" if same_scene else ""
         summary = (f"[reference generation] 视频引用 {ctext}，{scene_of(s)}里的一场{e}，"
-                   f"{s['dur']} 秒单镜、一镜一完整动作。")
+                   f"{s['dur']} 秒单镜、{act_label}{cont}。")
 
     # ③ retention_analysis
     rets = [f"<Subject {n}>（出现于 [Shot 1] 至 [Shot 1]）：fully_preserved - {lock_desc(n, s)}。"
@@ -383,7 +390,9 @@ def h3_prompt(s):
         gap = ' '
     # 长镜（≥8s）单一分镜贯穿整段，明确「一镜到底不切镜」防 H3 长段自行分切
     longtake = "一镜到底、全程单一连续镜头、不切镜不剪辑；" if s['dur'] >= 8 else ""
-    core = (f"{cam}，{longtake}画面主体 {lead}{gap}{rel}。一镜一完整动作：{act}。"
+    # 同场景不推拉：固定机位/固定景别正向描述（换场镜保留原运镜）
+    fixed = "固定机位、固定景别、画面稳定；" if same_scene else ""
+    core = (f"{cam}，{fixed}{longtake}画面主体 {lead}{gap}{rel}。{act_label}：{act}。"
             f"表演：情绪为{e}，表情{ex}，眼神{ey}；{s['dur']} 秒内{micro}，"
             f"情绪连续不跳变、不呆滞，眼神始终有焦点。")
     frames, sec, tc, _, audio_sec, margin, repro_sec = _guide_cfg()
@@ -457,20 +466,24 @@ def build_h3():
          "> **参考音频**（见 `04_音色参考提示词.md`）仅作为声音参考：只取音色/语气，不照抄词句与节奏、不驱动口型；"
          "台词与逐字口型以 `<d>` 块为准。", ""]
     frames, sec, tc, fps, audio_sec, margin, repro_sec = _guide_cfg()
-    if frames:
-        L += [f"> **段间引导安全模式 v6（AI搅拌手导演台 · 已实测解决乱说话）**："
-              f"① 音频 pin 已在导演台源码 `executor_core.py` 用 `PIN_CONTINUITY_AUDIO=False` 全局关闭（保留视频 pin）；"
-              f"② `GUIDE_FRAMES={frames}`（合法档位 5/22/39/56，裁切 {frames/fps:.3f}s）；"
-              f"③ 非台词区（summary/复现区/段尾/soundscape）**零说话语义词**，说话语义只在 `<d>` 那一句；"
-              f"④ 引导镜台词加显式时间窗「说完点 = 总时长 − 段尾定格 {sec}s」，上段结尾安静 → 下段视频 pin 不钉到张嘴画面。"
-              f"段首 00:00.000–{tc}（{repro_sec}s）为纯正向静止复现，新画面从 `From {tc}, without a cut` 起。"
-              f"导演台设置：引导 ON（≥6s 镜）、上下文帧数 {frames}、引导+重绘、强度 0.10、保完整开。", ""]
+    if any(shot_guide(s) for s in D.SHOTS):
+        L += [f"> **段间引导（显式重开，非默认）**：`GUIDE_FRAMES={frames}`（合法档位 5/22/39/56，裁切 {frames/fps:.3f}s）。"
+              f"音频 pin 仍须在导演台源码 `executor_core.py` 用 `PIN_CONTINUITY_AUDIO=False` 关闭；"
+              f"非台词区（summary/复现区/段尾/soundscape）零说话语义词，说话语义只在 `<d>` 那一句；"
+              f"引导镜台词加显式时间窗「说完点 = 总时长 − 段尾定格 {sec}s」。"
+              f"段首 00:00.000–{tc}（{repro_sec}s）为纯正向静止复现，新画面从 `From {tc}, without a cut` 起。", ""]
+    else:
+        L += ["> **段间引导全局关闭（用户裁定 2026-11-30，v1.6.13）**："
+              "尾帧/首帧叠加与声音错乱仍会发生，故 `GUIDE_FRAMES=0`、导演包 `continuityEnabled=false`、"
+              "所有段 `continuityFromPrev=false`；H3 不写复现区/时间窗/段尾定格，每镜独立生成。"
+              "衔接靠两条前端规则保证：同场景同人物同说话人且合并后 ≤10s、台词 ≤26 字必须并成一镜；"
+              "同场景固定机位禁推拉，换场按剧情需要才用推拉（≤15%）。", ""]
     if style_name():
         slug = style_name()
         ov = getattr(D, 'STYLE_OVERRIDE', {}) or {}
         L += [f"> **导演风格覆盖层**：`DIRECTOR_STYLE={slug}`（见 `references/director-styles.md`）。"
               "风格名不进正文，已转译为镜头/光色/剪辑/表演参数写入每条 `detailed_description`；"
-              "真实写实底与推镜 ≤15% 的硬门不受影响。", ""]
+              "真实写实底、同场景禁推拉、换场推拉 ≤15% 的硬门不受影响。", ""]
         if ov.get('ai'):
             L += [f"> **生成流程偏向**：{ov['ai']}", ""]
     for s in D.SHOTS:

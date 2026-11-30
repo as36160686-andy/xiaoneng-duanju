@@ -8,6 +8,9 @@
 import io, os, sys, re, json, base64, zipfile
 import data as D
 from build import ROOT, h3_prompt, voice_prompt, ref_assets_of
+from director_pack import (ASPECTS, MP_OPTIONS, DEFAULT_ASPECT,
+                           OFFICIAL_16_9_MP_OUTPUTS, resolution_from_selector)
+from shot_merge import can_merge, is_push_camera
 try:
     import check_locks
 except ImportError:
@@ -22,6 +25,9 @@ FIVEVIEW = ['3:4的白底角色设定图', '上下两个区域', '面部特写�
 
 def check():
     errs = []
+    # 引导是否真的生效：只看逐镜开关，不只看 GUIDE_FRAMES 档位
+    _gf = getattr(D, 'shot_guide', None)
+    guided_any = any(bool(_gf(s)) for s in D.SHOTS) if _gf else False
     roles = {n for n, a in D.ASSETS.items() if a['type'] == '角色'}
     txt_dir = os.path.join(ROOT, '逐镜投喂')
 
@@ -199,7 +205,7 @@ def check():
         choices = getattr(D, 'CONTEXT_FRAME_CHOICES', (5, 22, 39, 56))
         _guide_fn = getattr(D, 'shot_guide', None)
         guided = (_guide_fn(s) if _guide_fn else (bool(frames) and s['no'] > 1))
-        if frames:
+        if guided_any:
             crop_sec = frames / fps
             # v6 硬门①：音频 pin 须已源码关闭；否则裁切须 > 音频窗口（旧物理约束复活）
             if not getattr(D, 'AUDIO_PIN_DISABLED', False) and crop_sec <= audio_sec + 1e-6:
@@ -273,6 +279,14 @@ def check():
         if re.search(r'<audio \d+>', body_block) or re.search(r'@音频\d+', body_block):
             errs.append((s['code'], '正文残留音频占位符（应只在定义段声明，正文靠 (SN) 绑定音色）'))
 
+        # 4c) v1.6.13 段间引导全局关闭：H3 不得残留任何引导语义
+        if not guided_any:
+            for w in ('静止画面复现区', 'without a cut', '末 0.5 秒画面定格收势', '时间限定：'):
+                if w in t:
+                    errs.append((s['code'], f'引导全局关闭但 H3 残留「{w}」'))
+            if getattr(D, 'shot_guide', lambda *_: False)(s):
+                errs.append((s['code'], 'GUIDE_FRAMES=0 但本镜 shot_guide 仍为真'))
+
     # 5) 资产图：角色五视图 / 场景镜头视角 / 道具单张
     for n, a in D.ASSETS.items():
         p = D.ASSET_PROMPT.get(n, '')
@@ -330,12 +344,21 @@ def check():
     if over:
         errs.append(('时长账', f'超26字未拆镜: {over}'))
 
-    # 7b) 镜头语言门：推镜占比 ≤15%、景别覆盖 ≥4 类、frame 首段景别与 camera 对齐
+    # 7b) 严格合并门（v1.6.13）：不换场景不换人就不拆镜；能合并而未合并 FAIL
+    for a, b in zip(D.SHOTS, D.SHOTS[1:]):
+        if can_merge(a, b):
+            errs.append(('合并', f'{a["code"]}+{b["code"]} 同集/同场景/同人物/同说话人且'
+                                 f'{a["dur"] + b["dur"]}s、{a["chars_line"] + b["chars_line"]}字，应合并成一镜'))
+
+    # 7c) 镜头语言门：同场景禁推拉、换场推拉 ≤15%、景别覆盖 ≥4 类、frame 首段与 camera 对齐
     LEVELS = ['特写', '中远景', '远景', '中景', '中近景', '近景']
-    push_no = [i for i, s in enumerate(D.SHOTS, 1) if '推' in D.PERF[i][4]]
+    push_no = [i for i, s in enumerate(D.SHOTS, 1) if is_push_camera(D.PERF[i][4])]
+    for i in push_no:
+        if i > 1 and D.SHOTS[i - 2]['scene'] == D.SHOTS[i - 1]['scene']:
+            errs.append((D.SHOTS[i - 1]['code'], f'同场景推拉镜「{D.PERF[i][4]}」→ 应改固定机位'))
     push_ratio = len(push_no) / len(D.SHOTS)
     if push_ratio > 0.15:
-        errs.append(('镜头', f'推镜 {len(push_no)}/{len(D.SHOTS)}={push_ratio:.0%} >15% 需按剧情克制'))
+        errs.append(('镜头', f'推拉 {len(push_no)}/{len(D.SHOTS)}={push_ratio:.0%} >15% 需按剧情克制'))
     level_set = set()
     for i, s in enumerate(D.SHOTS, 1):
         cam = D.PERF[i][4]
@@ -432,6 +455,34 @@ def check():
             ):
                 if needle not in h:
                     errs.append(('HTML', f'导演包门：{msg}'))
+            # 分辨率/画面比例门：两个下拉 + 8 比例 + H3 官方 14 MP 档 + 浏览器端重建 JS
+            for needle, msg in (
+                ('id="aspectSel"', '缺画面比例下拉'),
+                ('id="mpSel"', '缺分辨率下拉'),
+                ("const PACK_FILES_B64='", '缺导演包文件源 base64（无法动态重建）'),
+                ('function resolutionFor(', '缺 ResolutionSelector 宽高算法'),
+                ('function makeZip(', '缺浏览器端 zip 重建器'),
+                ('o.output.aspectRatio=ar', '导出未写 aspectRatio'),
+                ('o.output.megapixels=mp', '导出未写 megapixels'),
+                ('o.output.multiple=32', '导出未写 32 倍数'),
+                ("['pack.json','timeline.json']", '导出未同步 patch pack.json/timeline.json'),
+            ):
+                if needle not in h:
+                    errs.append(('HTML', f'档位门：{msg}'))
+            for a, _, _ in ASPECTS:
+                if f'<option value="{a}"' not in h:
+                    errs.append(('HTML', f'画面比例缺选项 {a}'))
+            for m in MP_OPTIONS:
+                if f'<option value="{m:g}"' not in h:
+                    errs.append(('HTML', f'分辨率缺选项 {m:g} MP'))
+            # 官方 16:9 分辨率表逐档对账（14 档），档位缺漏或公式漂移一律 FAIL
+            if len(MP_OPTIONS) != len(OFFICIAL_16_9_MP_OUTPUTS) or \
+                    set(MP_OPTIONS) != {row[0] for row in OFFICIAL_16_9_MP_OUTPUTS}:
+                errs.append(('导演包', '分辨率档位与 H3 官方 16:9 表不一致'))
+            for mp, ow, oh in OFFICIAL_16_9_MP_OUTPUTS:
+                r = resolution_from_selector(DEFAULT_ASPECT, mp)
+                if (r['width'], r['height']) != (ow, oh):
+                    errs.append(('导演包', f'{mp:g}MP 官方 {ow}x{oh}，实算 {r["width"]}x{r["height"]}'))
             pm = re.search(r"const PACK_B64='([A-Za-z0-9+/=]+)'", h)
             if not pm:
                 errs.append(('导演包', '看板缺内嵌 base64'))
@@ -446,7 +497,21 @@ def check():
                         meta = json.loads(zf.read('pack.json'))
                         if meta.get('format') != 'minimax-h3-director-pack' or meta.get('formatVersion') != 1:
                             errs.append(('导演包', 'pack.json 格式/版本不符'))
+                        want_res = resolution_from_selector()
+                        for key, want in want_res.items():
+                            if (meta.get('output') or {}).get(key) != want:
+                                errs.append(('导演包', f'output.{key}={(meta.get("output") or {}).get(key)!r} 应为 {want!r}'))
                         tl = json.loads(zf.read('timeline.json'))
+                        for key, want in want_res.items():
+                            if (tl.get('output') or {}).get(key) != want:
+                                errs.append(('导演包', f'时间轴 output.{key} 与默认档位不符'))
+                        if not guided_any:
+                            if (meta.get('output') or {}).get('continuityEnabled') is not False:
+                                errs.append(('导演包', '引导全局关闭但 output.continuityEnabled 非 false'))
+                            if (meta.get('output') or {}).get('continuityOverlapFrames') != 0:
+                                errs.append(('导演包', '引导全局关闭但 continuityOverlapFrames != 0'))
+                            if any(sg.get('continuityFromPrev') is not False for sg in tl.get('segments') or []):
+                                errs.append(('导演包', '引导全局关闭但仍有段 continuityFromPrev=true'))
                         if len(tl.get('segments') or []) != len(D.SHOTS):
                             errs.append(('导演包', f'时间轴 {len(tl.get("segments") or [])} 镜 != {len(D.SHOTS)}'))
                         for i, s in enumerate(D.SHOTS, 1):
@@ -455,7 +520,7 @@ def check():
                                 errs.append((s['code'], '导演包提示词与逐镜 txt 不一致'))
                             if gj.get('durationSec') != s['dur']:
                                 errs.append((s['code'], '导演包时长与数据不一致'))
-                            # 段级引导门：同场景连续镜才开，换场/≤5s/首镜必须关
+                            # 段级引导门：全局关闭时全 false；显式重开时与 shot_guide 逐镜对账
                             want_guide = D.shot_guide(s)
                             if gj.get('continuityFromPrev') is not want_guide:
                                 errs.append((s['code'], f'导演包段级引导 {gj.get("continuityFromPrev")!r} != {want_guide}'))
@@ -465,6 +530,24 @@ def check():
                                 errs.append((s['code'], '换场景镜仍开段间引导（会串场景）'))
                 except Exception as exc:
                     errs.append(('导演包', f'解析失败 {exc}'))
+            # 动态导出源：内嵌 PACK_FILES 与内嵌 zip 逐文件逐字一致
+            mf = re.search(r"const PACK_FILES_B64='([A-Za-z0-9+/=]+)'", h)
+            if not mf:
+                errs.append(('导演包', '缺内嵌文件源 PACK_FILES_B64'))
+            elif pm:
+                try:
+                    embedded = json.loads(base64.b64decode(mf.group(1)).decode('utf-8'))
+                    with zipfile.ZipFile(io.BytesIO(base64.b64decode(pm.group(1)))) as zf:
+                        disk = {n: zf.read(n).decode('utf-8') for n in zf.namelist()}
+                    if set(embedded) != set(disk):
+                        errs.append(('导演包', '内嵌文件源与内嵌 zip 文件清单不一致'))
+                    else:
+                        for n in disk:
+                            if embedded[n] != disk[n]:
+                                errs.append(('导演包', f'内嵌文件源 {n} 与内嵌 zip 不一致'))
+                                break
+                except Exception as exc:
+                    errs.append(('导演包', f'内嵌文件源解析失败 {exc}'))
     return errs
 
 

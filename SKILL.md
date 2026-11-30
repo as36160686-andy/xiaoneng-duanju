@@ -1,8 +1,8 @@
 ---
 name: xiaoneng-duanju
-version: "1.6.11"
+version: "1.6.14"
 agent_created: true
-description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段剧本/小说改编为可直接投喂的短剧提示词包，最终以单文件离线 HTML 工作台交付。规则底座继承 v8-manju-laoli（立项锁系统 / 剧本六阶段 / 画风库 / 角色设定图资产 / 镜头语言 / 质量门），产出管线为「资产图直接参考生视频」六产物：00故事梗概（创作初衷锚点，全剧不得偏离）→ ①剧本（开场 2–3 镜画外旁白钩子：先抛结论再发问）→ ②分镜脚本 → ③资产图提示词（Qwen Image 2.1 文生图）→ ④音色参考提示词（Qwen3-TTS VoiceDesign 节点格式）→ ⑤H3 视频提示词（MiniMax H3 V8 Ref2VA，资产图作参考图；参考音频按 H3 无映射模式写 `<audio N>`、只在 subject_definitions 开头定义一次、正文靠说话人 ID `(SN)` 自动绑定不再手动 @、每镜整数秒 4–10s（一镜一段不合并）；H3 占位符按本镜出现顺序从 1 重排（<Subject 1>/<Picture 1>、2、3…，每镜重新起排；音频按定义行占 audio 1/2/3）；看板头部「导出导演包」一键生成 .mmxpack.zip（全镜提示词/时长/素材空槽导入导演台，逐镜上传资产即可；段级 continuityFromPrev 按「同场景连续才开、换场关」写入，避免上一场景串入下一段）；跨镜视觉连续性（v1.6.7：LOOK_PHASE 按镜号阶段覆盖角色外观，防受伤/换装/道具穿帮）；段间引导安全模式 v6：① 导演台源码关音频 pin（PIN_CONTINUITY_AUDIO=False）；② 引导 5 帧 + 非 <d> 区零说话语义 + 台词限时收尾（说完点=总时长−段尾定格 1.7s，上段结尾闭口→下段 pin 到安静画面），已实测根治重复尾字与开头/结尾乱说话）→ HTML 六标签工作台（t0 故事梗概 + t1..t5 五步产物 + 一键复制 + 深浅主题切换（头部按钮/localStorage 记忆/无闪烁初始化），看板格式已锁定）。已取消分镜图环节（资产图→分镜图耗时且未解决需求）。内置写实风格底、角色设定图（3:4 上下分区五视图）、双人镜说话人锁定与对口型、画外旁白出声不出镜、逐镜表演（情绪/表情/眼神/微变）、镜头语言、一键复制。内置 20 位导演风格镜片与情绪微表演/打戏/类型片技巧库：调用时先向用户询问或按剧情自动选择风格，再转译为可执行参数注入提示词（风格名不进正文、写实底与推镜≤15%硬门不变）。触发场景：短剧/漫剧改编、分镜脚本、资产图提示词、Qwen3-TTS 音色参考提示词、MiniMax H3 参考图生视频提示词、可复制的离线 HTML 看板。用户说「用 xiaoneng-duanju 做短剧」「改编成短剧工作台」或贴剧本要求走资产图生视频管线时触发。"
+description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段剧本/小说改编为可直接投喂的短剧提示词包，最终以单文件离线 HTML 工作台交付。规则底座继承 v8-manju-laoli（立项锁系统 / 剧本六阶段 / 画风库 / 角色设定图资产 / 镜头语言 / 质量门），产出管线为「资产图直接参考生视频」六产物：00故事梗概（创作初衷锚点，全剧不得偏离）→ ①剧本（开场 2–3 镜画外旁白钩子：先抛结论再发问）→ ②分镜脚本 → ③资产图提示词（Qwen Image 2.1 文生图）→ ④音色参考提示词（Qwen3-TTS VoiceDesign 节点格式）→ ⑤H3 视频提示词（MiniMax H3 V8 Ref2VA，资产图作参考图；参考音频按 H3 无映射模式写 `<audio N>`、只在 subject_definitions 开头定义一次、正文靠说话人 ID `(SN)` 自动绑定不再手动 @、每镜整数秒 4–10s（同场景同人物严格合并成一镜）；H3 占位符按本镜出现顺序从 1 重排（<Subject 1>/<Picture 1>、2、3…，每镜重新起排；音频按定义行占 audio 1/2/3）；看板头部「导出导演包」一键生成 .mmxpack.zip（全镜提示词/时长/素材空槽导入导演台，逐镜上传资产即可；段间引导全局关闭（continuityEnabled=false、全段 continuityFromPrev=false））；跨镜视觉连续性（v1.6.7：LOOK_PHASE 按镜号阶段覆盖角色外观，防受伤/换装/道具穿帮）；段间引导全局关闭（v1.6.13 用户裁定）：尾帧/首帧叠加与声音错乱仍发生，改为严格合并（同场景/同人物/同说话人且≤10s、≤26字并成一镜）+ 同场景固定机位禁推拉来保证衔接顺滑）→ HTML 六标签工作台（t0 故事梗概 + t1..t5 五步产物 + 一键复制 + 深浅主题切换（头部按钮/localStorage 记忆/无闪烁初始化），看板格式已锁定）。已取消分镜图环节（资产图→分镜图耗时且未解决需求）。内置写实风格底、角色设定图（3:4 上下分区五视图）、双人镜说话人锁定与对口型、画外旁白出声不出镜、逐镜表演（情绪/表情/眼神/微变）、镜头语言、一键复制。内置 20 位导演风格镜片与情绪微表演/打戏/类型片技巧库：调用时先向用户询问或按剧情自动选择风格，再转译为可执行参数注入提示词（风格名不进正文、写实底、同场景禁推拉、换场推拉≤15%硬门不变）。触发场景：短剧/漫剧改编、分镜脚本、资产图提示词、Qwen3-TTS 音色参考提示词、MiniMax H3 参考图生视频提示词、可复制的离线 HTML 看板。用户说「用 xiaoneng-duanju 做短剧」「改编成短剧工作台」或贴剧本要求走资产图生视频管线时触发。"
 ---
 
 # 小能短剧 · xiaoneng-duanju
@@ -24,7 +24,9 @@ description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段�
 6. **交付前总检**：跑 `scripts/validate.py`，**立项锁台账门（首门）** + 台词逐字覆盖 / 角色设定图格式 / 口型锁定 / 表演镜头 / 禁用字段 / HTML 同步 全绿才可交付。开工前也可单独跑 `python scripts/check_locks.py <立项包.md>` 或 `python scripts/check_locks.py --self-test` 自检。
 6b. **跨镜视觉连续性铁律（用户裁定 2026-11-30，不止道具）**：跨段穿帮不只是道具消失，还包括**身体特征（受伤/伤痕）、衣着换装（数年后）、手持物（只在某段出现）、站位朝向、场景空间**。根因是角色外观只写一份 `LOOK/IMGFX` 基准，H3 把"受伤后仍写旧身体特征全程保留"这类旧特征持续画进后续镜。**做法**：在 `data.py` 用 `LOOK_PHASE = {角色号: [(起始镜号, IMGFX覆盖或None, LOOK覆盖或None), ...]}` 按镜号登记后期外观，主体定义与 retention 统一走 `imgfx_of(s,n)`/`look_of(s,n)`（模板已内置，空表=全片基准）。受伤镜示例 `1: [(12, "…左颊带伤…", "…左颊带伤…"), (48, "…后期正装…", "…后期正装…")]`；手持物阶段示例 `3: [(8, None, "…（不持该物件）")]`。同时保证 `scene` 与 `frame` 空间词一致（卧室镜不得写"院中"）。`scripts/validate.py` 有通用门：登记了 LOOK_PHASE 的角色，主体定义残留过期外观词或 retention 未用本阶段锚即 FAIL。道具门（props 正文须提及）+ 英文残留门一并保用。
 6c. **段内占位符重编号 + 导演包导出（用户裁定 2026-11-30）**：`<Subject N>` / `<Picture N>` 不再用资产图全局号，改按**本镜出现顺序**从 1 递增，每镜重新从 1 开始（示例镜引用资产[12,15] → `<Subject 1>`=场景A（来自 `<Picture 1>`）、`<Subject 2>`=道具B（来自 `<Picture 2>`）；下一镜再从 1 起）。`(SN)` 说话人 ID 同步跟随本镜槽位；参考音频按定义行顺序占 audio 1/2/3（导演台音频槽与图片槽独立，每镜≤3）。`build.py`/`build_variants.py` 统一在 `renumber_h3(text, refs)` 里做后处理：上一段复现区引用了本镜未挂载的主体时退化为纯名称，禁止留下未定义的 `<Subject N>`。`scripts/validate.py` 门：定义号/retention 号必须恰为 1..N、`(SN)` 与主体号一致、音频槽连续 1..k。看板头部「导出导演包」按 3.1 第10条生成 .mmxpack.zip，素材槽留空；这是把提示词批量送进导演台的正式通道，不再逐镜粘贴。
-6d. **段级段间引导原则（用户裁定 2026-11-30，v1.6.9）**：导演包的段级 `continuityFromPrev`（导演台 UI「引用上段」）不得一律留空——**前后段不同场景（换场）或首镜一律 `false`，只有同场景连续镜才 `true`**，避免上一场景的画面 pin 进下一段造成串场。判定与提示词引导段共用 `shot_guide(s)`：全局开 + `dur≥6s` + 非首镜 + **前镜 `scene` 与本镜相同**（用户选「同场景即连续」口径；景别/机位变化不额外关闭）。`director_pack.py` 每段写显式布尔（不写 null，null 在导演台会被当成默认开），`group.json` 与 `timeline.json.segments[]` 同步；`scripts/validate.py` 导演包门逐段对账 `shot_guide(s)`，并对换场镜仍为 true 的情况 FAIL。旧项目模板无场景字段时 `shot_guide` 回退为不额外拦截。
+6d. **段间引导全局默认关闭（用户裁定 2026-11-30，v1.6.13）**：实测尾帧/首帧叠加与声音错乱仍会发生，故 `GUIDE_FRAMES=0`、`shot_guide(s)` 默认 `False`；导演包 `output.continuityEnabled=false`、`continuityOverlapFrames=0`，**所有段 `continuityFromPrev=false`**（`group.json` 与 `timeline.json.segments[]` 同步写显式布尔，不写 null）。H3 正文不写复现区 / `From … without a cut` / 时间窗 / 段尾定格，每镜干净独立生成。显式重开需同时满足：合法 `GUIDE_FRAMES` 档位 + 该镜 `guide=True` + 导演台源码 `PIN_CONTINUITY_AUDIO=False`；此时才逐镜对账 `shot_guide(s)`。校验门按「实际是否有一镜开启」而非仅看档位，避免档位开着但无镜开启时包与提示词不一致。
+6e. **不换场景不换人就不拆镜（用户裁定 2026-11-30，v1.6.13）**：相邻镜同集、同场景、同人物集合、同说话人，且合并后 ≤10s、台词合计 ≤26 字 → **必须合并成一个分镜/一段 H3**（`scripts/shot_merge.py::can_merge`）。说话人不同绝不合并，避免一段两个声音绑定导致错乱。合并后重排 `no/code/dur/DUR_BY_NO/PERF/LOOK_PHASE` 阈值，`merged_from` 留原镜溯源；`frame` 保留首镜景别、串联后续画面，`action` 逐段串联，`line` 逐字拼接不改写台词。校验器发现「能合并而未合并」直接 FAIL。
+6f. **同场景和剧情不要推拉镜头（用户裁定 2026-11-30，v1.6.13）**：同场景相邻镜用固定机位/固定景别（`strip_push` 把推/拉/zoom/dolly 改写为固定机位），H3 正文补「固定机位、固定景别、画面稳定」。换场首镜按剧情需要才可用推拉，并非每个换场都用；全片推拉占比 ≤15%、景别覆盖 ≥4 类仍为硬门。校验器对同场景推拉镜 FAIL。
 
 ## 二、立项锁（开工前逐项确认）
 
@@ -50,7 +52,7 @@ description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段�
 |---|---|---|---|
 | 0 故事梗概 | `00_故事梗概.md` | 创作初衷锚点（`SYNOPSIS`） | 一句话梗概 / 创作初衷 / 主题 / 分集结构 / 人物弧光 / 开场钩子 / 改编铁律；全剧不得偏离 |
 | 1 剧本 | `01_剧本.md` | 编剧（V8 六阶段 + 台词逐字保留） | 逐镜标镜号、场景、在场、动作、台词；开头 2–3 镜画外旁白钩子（先抛结论再发问） |
-| 2 分镜脚本 | `02_分镜脚本.md` | 分镜表 | 每镜整数秒 4–10s（一镜一段）、台词 ≤26 字/镜（超则拆镜） |
+| 2 分镜脚本 | `02_分镜脚本.md` | 分镜表 | 每镜整数秒 4–10s（同场景同人物严格合并成一镜）、台词 ≤26 字/镜（合并后合计亦 ≤26 字）、同场景禁推拉 |
 | 3 资产图提示词 | `03_资产图提示词.md` | Qwen Image 2.1 文生图 | 角色五视图设定板（3:4 白底上下两区）+ 场景镜头视角空镜 + 道具单张；见 `references/prompt-formats.md` |
 | 4 音色参考提示词 | `04_音色参考提示词.md` | Qwen3-TTS VoiceDesign | `基础音色, 音色质感, 情感状态, 风格场景, 自定义描述.`（英文逗号分隔、句末句号），生成 wav 供 H3 作参考音频 |
 | 5 H3 视频提示词 | `05_H3视频提示词.md` + `逐镜投喂/*.txt` | MiniMax H3 V8 Ref2VA | 看板「③ 投喂提示词原文」六段式 + `<Subject N>=名：描述（来自 <Picture N>）` + `<Subject N>（SN）` x==N + 口型锁 + 表演镜头 + 台词 `<d>` 块 + 参考音频仅作声音参考 |
@@ -78,7 +80,8 @@ description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段�
    ```
    切 tab 的滚动归零写 `document.querySelector('main').scrollTop=0`，不得再用 `window.scrollTo(0,0)`。表格表头 `th{position:sticky;top:0}` 允许保留（滚动区内的表头）。`scripts/validate.py` 有布局硬门，缺任一关键声明即 FAIL。
 9. **深浅主题切换（用户裁定 2026-11-30）**：头部 `.stats` 行末尾放 `<button id="themeBtn" class="theme" type="button">深色模式</button>`（`margin-left:auto` 靠右）。`<head>` 内联前置脚本在首屏前读 `localStorage.getItem('duanju-theme')` 写入 `document.documentElement.dataset.theme`（无闪烁）；页尾 JS 的 `paintTheme(t)` 同步按钮文案（深色时显示「浅色模式」）与 `aria-label`，点击在 `light`/`dark` 间切换并 `localStorage.setItem('duanju-theme',t)`，读写均 try/catch 兜底 file:// 下禁用存储。只换 CSS 变量，不动 DOM 结构、六标签、固定导航与复制逻辑。`scripts/validate.py` 有主题门：深色变量块 / 按钮 / 读写 / 切换逻辑 / `pre` 与 `.note` 背景走变量，缺任一 FAIL。
-10. **导出导演包（用户裁定 2026-11-30，非标签、不改六标签）**：头部 `.stats` 行主题按钮前放 `<button id="packBtn" class="packbtn" type="button">导出导演包</button>`。`scripts/director_pack.py` 按导演台 `director/pack.py` 结构生成 `{TITLE}_导演包.mmxpack.zip`（`pack.json` / `shared_params/shared_params.json` / `asset_groups/NN/group.json` / `timeline.json`，时间戳固定保证字节确定），`build_board.py` 把 zip 内嵌为 `const PACK_B64='…'`，JS `b64ToBytes` 解码后以 Blob 下载。**素材槽只写 index、不写文件名**：导入导演台后每镜提示词/时长/帧数/空 Picture/Audio 槽一次成形，用户逐镜上传图与音频即可，不再逐镜新建/粘贴/设时长。`scripts/validate.py` 有导演包门：按钮/文案/内嵌 base64/解码结构/每镜提示词与逐镜 txt 逐字一致、**段级 `continuityFromPrev` 与 `shot_guide(s)` 逐镜对账（换场必须 false）**，缺任一 FAIL。
+10. **导出导演包（用户裁定 2026-11-30，非标签、不改六标签）**：头部 `.stats` 行主题按钮前放 `<button id="packBtn" class="packbtn" type="button">导出导演包</button>`。`scripts/director_pack.py` 按导演台 `director/pack.py` 结构生成 `{TITLE}_导演包.mmxpack.zip`（`pack.json` / `shared_params/shared_params.json` / `asset_groups/NN/group.json` / `timeline.json`，时间戳固定保证字节确定），`build_board.py` 把 zip 内嵌为 `const PACK_B64='…'`，JS `b64ToBytes` 解码后以 Blob 下载。**素材槽只写 index、不写文件名**：导入导演台后每镜提示词/时长/帧数/空 Picture/Audio 槽一次成形，用户逐镜上传图与音频即可，不再逐镜新建/粘贴/设时长。`scripts/validate.py` 有导演包门：按钮/文案/内嵌 base64/解码结构/每镜提示词与逐镜 txt 逐字一致、**全局 `continuityEnabled=false`、全段 `continuityFromPrev=false` 与 `shot_guide(s)` 逐镜对账**，缺任一 FAIL。
+11. **导演包分辨率 / 画面比例选项（用户裁定 2026-11-30，v1.6.12 起；v1.6.14 开放官方全档位，非标签、不改六标签）**：头部 `.stats` 行在导出按钮前加两个下拉 `<select id="aspectSel">`（8 档比例，对齐导演台 `RESOLUTION_ASPECTS`：1:1/2:3/3:2/3:4/4:3/9:16/16:9/21:9）与 `<select id="mpSel">`（**H3 官方 16:9 参考分辨率表全 14 档**：0.2/0.3/0.4/0.5/0.6/0.7/0.8/0.9/0.98/1.0/1.2/1.5/1.8/2.0 MP，官方输出 608×352 → 1920×1088）。默认 `16:9 (宽屏)` / `0.4MP`（=864×480，与既有磁盘包字节一致），可在 `data.py` 用 `PACK_ASPECT` / `PACK_MEGAPIXELS` 覆盖默认值（须在 8 档与 14 档内，否则构建 FAIL）。选非默认档位时，JS 按导演台 `resolutionFromSelector` 公式（`sqrt(mp*1024*1024/(wr*hr))`，宽高各自 `Math.round(x/32)*32`）实时改写 `pack.json` 与 `timeline.json` 的 `output.mode/width/height/aspectRatio/megapixels/multiple`，并用内嵌 CRC32 + store zip 重建器在浏览器端生成 zip（不依赖网络与第三方库），文件名带 `_{比例}_{MP}MP`。默认档位直接下载内嵌 `PACK_B64` 保证逐字节对账。`director_pack.py` 新增 `ASPECTS/MP_OPTIONS/resolution_from_selector/build_pack_files`；`build_board.py` 内嵌 `PACK_FILES_B64`（各文件 JSON 文本）供动态重建。`scripts/validate.py` 档位门：两个下拉 / 8+14 选项 / **官方 16:9 表 14 档逐档对账（档位缺漏或宽高公式漂移均 FAIL）** / 重建 JS 五件套 / 磁盘与内嵌 output 公式对账 / 内嵌文件源与内嵌 zip 逐文件逐字一致，缺任一 FAIL。
 
 ## 四、九条内容铁律（累计用户裁定，不可回退）
 
@@ -93,7 +96,7 @@ description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段�
    - 年龄用生命阶段（"二十出头"非"22岁"）；数据在 `OBS_CHAR/OBS_SCENE/OBS_PROP`，由 `asset_observer.build_all()` 组装。场景=镜头视角无人空镜、道具=单张白底照。
 3. **说话人锁定 + 对口型**：每个有台词镜用 `<Subject N>（SN）` 点名说话人（资产号 + 角色名），台词行句式 `<Subject N>（SN）以…声说：<d>[Chinese] …</d>`，另起一句锁嘴唇逐字开合、严格 lip-sync；双人镜锁住另一人闭口；鸟语镜用喙部开合并锁住人类闭口；无台词镜加闭口锁防 H3 自动生成口型。
 4. **逐镜表演 + 镜头语言**：每镜手写（情绪, 表情, 眼神, 本镜时长内微变, 本镜镜头语言）五元组，全写入 H3 `detailed_description`。全局导演风格底只给质感标签、禁导演人名，具体景别/机位/运镜交给逐镜 camera。**镜头语言按剧情分配、推镜克制（用户裁定）**：推镜/微推只留情绪顶点与关键动作，占比 ≤15%；其余用固定机位配中远景/远景/中景/中近景/近景/特写，全片景别覆盖 ≥4 类；`frame` 首段景别须与 camera 首词一致。详见 `references/performance-camera.md` 镜头语言铁律。
-   - **风格覆盖层不得冲掉上述硬门**：选风格时只把其镜头/光色/剪辑/表演参数**转译**进风格底行（由 `build.py` 自动完成），导演人名与 slug 一律不进提示词正文；真实写实底、推镜 ≤15%、景别 ≥4 类、`frame` 与 camera 一致四条保持不变。
+   - **风格覆盖层不得冲掉上述硬门**：选风格时只把其镜头/光色/剪辑/表演参数**转译**进风格底行（由 `build.py` 自动完成），导演人名与 slug 一律不进提示词正文；真实写实底、同场景禁推拉、换场推拉 ≤15%、景别 ≥4 类、`frame` 与 camera 一致五条保持不变。
    - **微表演按时间展开**：表演行按「台词前 1–2 个准备信号 → 台词中声线+至多一个并发小动作 → 台词后一个余韵反应」写，信号从视线/呼吸/面部/身体/声音取 2–4 个即可，删掉后情绪仍读得出的动作一律删掉；不自动加泪、不默认看镜头。详见 `references/directing-techniques.md` 第一节。
 5. **禁用字段**：资产图与 H3 提示词不写 `negative prompt:` 与「音色档案」。音色只在 04 音色参考提示词（Qwen3-TTS 格式）与 H3 正文「以…声说 / 参考音频」处出现。资产图末行固定「画面上不应出现任何文字、水印或乱码符号」。
 6. **H3 投喂原文格式（照离线工作台「05 H3 投喂原文」，不可回退）**：
@@ -109,23 +112,18 @@ description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段�
    - **出声链路**：VoiceDesign 模型 `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` +「声音设计」节点填该提示词；参考音频走「声音克隆 / Base 模型」节点生成 wav（`音频N_角色名.wav`）。
    - **H3 调用（与资产图同构：开头定义一次，正文靠 (SN) 绑定）**：**参考音频占位符按 H3 无映射模式写 `<audio N>`（与 `<picture N>` / `<video N>` 同套，禁用 `@音频N`），只在最前面的 `subject_definitions` 段声明一次、与资产图写在一起**——有资产图的角色随其 `<Subject N>` 定义行写 `参考音频 <audio N>（仅作为声音参考）。`；无资产图的旁白/鸟单独补一行 `旁白（画外音）（无资产参考图）：音色：…。参考音频 <audio N>（仅作为声音参考）。`（鸟取 `VOICE_LABEL` 含「鸟」的编号）。**`detailed_description` 正文不写任何音频占位符、也不重复「仅作为声音参考」长句**：H3 规范中参考音频只绑音色，说话人 ID `(S1)/(S2)` 稳定绑定人声来源，正文靠 `<Subject N>（SN）` 说话即自动取该主体定义行的音色与参考音频。校验器：定义段必须有 `<audio N>`，正文出现 `<audio N>` 或 `@音频N` 即 FAIL。
    - **禁止**：不得让参考音频驱动台词、口型、节奏或画面；口型仍由 `<d>` 块逐字控制。
-8. **段间引导安全模式 v6（用户实测裁定 2026-11-30 · 已解决相邻两镜乱说话）**：导演台开「段间引导」会把上一段末尾的运动+画面钉入下一段。默认 **5 帧 + 非台词区零说话语义 + 台词限时收尾 + 源码关音频 pin**，四条一起才根治。
-   - **★★故障链与根治（别退回 v5 的 39 帧思路）**：
-     - **① 重复尾字 = 音频 latent pin（源码层）**：导演台 `executor_core.py` 把上段末尾音频 pin 进本段（窗口写死 24 帧=1.0s）。v4/v5 用 39 帧裁切物理盖住只是绕开。**v6 根治：打源码补丁 `PIN_CONTINUITY_AUDIO=False` 全局关闭音频 pin、保留视频 pin**（备份 `executor_core.py.bak_*`；升级后需重打）。补丁后裁切无需 >1.0s，5 帧即可。
-     - **② 开头/结尾乱说话 = 视频 pin 钉到「张嘴画面」**：H3 音视频联合生成，看到上段结尾的说话视觉就自编一句配上；本段台词无时间边界又拖到段尾 → 循环传给下段。v6 解法：引导镜台词加**显式时间窗**「说完点 = 总时长 − 段尾定格」，与定格首尾相接，上段结尾安静 → 下段 pin 到安静画面。
-     - **③ 提示词语义层**：**H3 只认 `<d>` 块驱动说话**；非 `<d>` 区出现「台词/开口/补说/尾字/无残留人声」等词（连否定式也算）会激活说话意图却无内容可念 → 自编。v5 起四处全改纯正向画面/环境描述，说话语义只在 `<d>` 那一句。
-   - **配置**：`GUIDE_FRAMES=5`/`FPS=24`/`CONTEXT_FRAME_CHOICES=(5,22,39,56)`/`AUDIO_PIN_DISABLED=True`；`REPRO_SEC=0.208`；`OVERLAP_TC=00:00.208`；`OVERLAP_SEC=1.7`（段尾定格，保证下段 pin 到闭口区）。`GUIDE_FRAMES=0` 关闭。导演台设置：引导 ON、上下文 5 帧、引导+重绘、强度 0.10、保完整开（保完整只管导出帧数、不影响乱说；成片略长于整数秒是 17k+5 网格固有）。
-   - **按镜开关**：`shot_guide(s)` = 全局开引导 + `dur≥6s` + 非首镜 + **与前镜同场景（换场关）**。**≤5s 短镜关引导**（上来就说的干净独立镜 + 0.5s 普通收势）；**≥8s 长镜加「一镜到底、全程单一连续镜头、不切镜不剪辑」**（单一分镜贯穿整段，防 H3 自行分切）。导演包段级 `continuityFromPrev` 复用同一判定，保证提示词引导段与导演台开关一致（见铁律 6d）。
-   - **段首（引导镜）**：`[Shot 1]` **只**写 `00:00.000–00:00.208（共 0.208 秒）`的正向静止画面复现（与上段最后一帧一致、像定格照片一样安静；禁任何说话语义词含否定式；禁 `<d>`）。新画面从 `From 00:00.208, without a cut, …` 起写（官方 §5）。
-   - **台词限时（引导镜·有台词）**：紧随 `<d>` 句写「时间限定：本句自 00:00.208 起念、至 {dur−1.7}s 前念完，{dur−1.7}s 即刻进入段末 1.7 秒画面收势定格，与定格首尾相接不再开口」。属台词区，不触发说话语义门。
-   - **校验**：`scripts/validate.py` 硬门——① 音频 pin 须已关闭（否则裁切须 > 音频窗口）；② 帧数在 `CONTEXT_FRAME_CHOICES` 合法档位；③ 段尾定格 ≥ 裁切点；④ **非台词区零说话语义**（扫 summary / 复现区 / 段尾 / soundscape，禁词表见脚本）；⑤ 整数秒 4–10s + `DUR_BY_NO` 一致；⑥ 长镜一镜到底标注；⑦ **道具连续性**（props 挂载道具须在正文被提及，否则 H3 凭空画出——开场钩子蒙太奇豁免）；⑧ 数据正文（frame/action/micro/expression/eyes/camera）禁英文残留。另有续接前缀、复现区秒数/无 `<d>`、From 起点且台词落该段。负向测试：改回 22 帧 → FAIL；往 summary 塞「无台词复现区」→ FAIL。
+8. **段间引导全局关闭 + 前端顺滑规则（用户实测裁定 2026-11-30，v1.6.13）**：继续开引导仍有尾帧/首帧叠加与声音错乱，故**默认全关**，不再靠 pin 衔接。
+   - **关闭口径**：`GUIDE_FRAMES=0`、`shot_guide(s)` 默认 `False`；导演包 `continuityEnabled=false`、`continuityOverlapFrames=0`、全段 `continuityFromPrev=false`；H3 不写复现区 / `From … without a cut` / 时间窗 / 段尾定格，每镜独立生成。导演台源码 `PIN_CONTINUITY_AUDIO=False` 仍是前置条件（防音频 latent 泄漏）。
+   - **显式重开（非默认）**：须同时给合法 `GUIDE_FRAMES` 档位与该镜 `guide=True`；此时恢复 v6 安全模式（5 帧 + 非 `<d>` 区零说话语义 + 台词限时收尾 + 关音频 pin），`shot_guide(s)` 再按 dur 门槛与前镜同场景判定。校验门按「实际是否有一镜开启」判定，避免档位开着却全关时包与提示词不一致。
+   - **衔接顺滑靠前端两条**：① 严格合并（见铁律 6e）——同集/同场景/同人物集合/同说话人且合并后 ≤10s、台词 ≤26 字必须并成一镜；② 同场景固定机位禁推拉（见铁律 6f），换场按剧情需要才用推拉。≥8s 长镜仍加「一镜到底、全程单一连续镜头、不切镜不剪辑」。
+   - **校验**：`scripts/validate.py` 硬门——① 引导全局关闭时 H3 无引导残留且导演包全局/段级全 false；② **能合并而未合并 FAIL**；③ **同场景推拉 FAIL**、全片推拉 ≤15%、景别 ≥4 类、`frame` 首段与 camera 一致；④ 音频 pin 前置（重开引导时）；⑤ 非 `<d>` 区零说话语义（重开引导时）；⑥ 整数秒 4–10s + `DUR_BY_NO` 一致；⑦ 道具连续性；⑧ 数据正文禁英文残留。负向测试：H3 塞「静止画面复现区」→ FAIL；PERF 加「急推」→ FAIL。
 
 ## 五、技术与验收口径
 
 - **H3 投喂原文格式**：中文正文 + 英文协议占位符。六段式（见第四节 6）；定义行 `<Subject N>=名：描述（来自 <Picture N>）`（N=本镜槽位）、正文 `<Subject N>（SN）` x==N；台词逐字进 `<d>[Chinese] …</d>`。详见 `references/prompt-formats.md`。
 - **音色格式**：英文短语逗号分隔、句末句号，词表取插件 `constants.py` 的 `VOICE_DESC_MAP`；H3 中 `<audio N>`（H3 无映射模式占位符）仅作为声音参考。详见 `references/prompt-formats.md` 第三节。
-- **H3 校验器**：本 skill 验收走 `scripts/validate.py`（**立项锁九项凭证门** / 六段齐全 / 整数秒 4–10s + DUR_BY_NO / 一镜到底 / 段内槽位对齐 / 台词逐字 / 口型锁 / 参考音频仅作声音参考 / 音色拼接顺序 / 表演镜头 / 五视图 / 禁用字段 / 段间引导 v6 三门 / 道具连续性 / 英文残留 / HTML 同步 / 导演包导出门 + 段级同场景引导门）。不走 V8 `validate_prompt.py` 的 H 系列 WARN 标准（那是 Seedance/T2VA 口径）。
-- **时长账**：每镜独立整数秒 4–10s（工作流只收整数秒、一镜一段不合并），按台词字数+动作铺陈+情绪顶点写入 `DUR_BY_NO`；≤5s 关引导、≥6s 开引导、≥8s 长镜一镜到底。台词 ≤22 字舒适、23–26 字偏紧（实测口型）、>26 字必须拆镜。长镜是单一分镜贯穿整段（允许），不是合并多个分镜。
+- **H3 校验器**：本 skill 验收走 `scripts/validate.py`（**立项锁九项凭证门** / 六段齐全 / 整数秒 4–10s + DUR_BY_NO / 一镜到底 / 段内槽位对齐 / 台词逐字 / 口型锁 / 参考音频仅作声音参考 / 音色拼接顺序 / 表演镜头 / 五视图 / 禁用字段 / 段间引导全局关闭门 / 严格合并门 / 同场景禁推拉门 / 道具连续性 / 英文残留 / HTML 同步 / 导演包导出门 + 分辨率比例门）。不走 V8 `validate_prompt.py` 的 H 系列 WARN 标准（那是 Seedance/T2VA 口径）。
+- **时长账**：每镜独立整数秒 4–10s（工作流只收整数秒；同场景同人物严格合并后仍是一镜一段），按台词字数+动作铺陈+情绪顶点写入 `DUR_BY_NO`；引导默认全关，≥8s 长镜一镜到底。台词 ≤22 字舒适、23–26 字偏紧（实测口型）、>26 字必须拆镜；合并后合计也不得 >26 字。合并镜是多个戏剧节拍落在同一连续镜头里，不是把两段视频拼起来。
 
 ## 六、资源索引
 
@@ -133,9 +131,10 @@ description: "【小能短剧 · V8 规则底座 + 六产物管线】把一段�
 - `scripts/select_director.py` — **导演风格选择门**：`--script "剧情"` 自动匹配候选+询问话术 / `--style <slug>` 输出可粘贴参数块 / `--list` 列全部 20 位
 - `scripts/build.py` — 通用六产物生成器（读项目 `_构建/data.py`，含故事梗概 / 开场钩子旁白 / 风格覆盖层注入）
 - `scripts/build_board.py` — 通用 HTML 工作台生成器（**6 标签：t0 故事梗概 + t1..t5 + 一键复制（clipboard 兜底）+ 深浅主题切换（localStorage 记忆）+ 导出导演包按钮**，格式锁定见 3.1）
-- `scripts/director_pack.py` — 导演包生成器，输出与导演台 `director/pack.py` 对齐的 `.mmxpack.zip`（每镜提示词/时长/帧数/空素材槽 + 完整 timeline + 段级 `continuityFromPrev` 同场景引导开关）；`build_board.py` 内嵌其 base64
-- `scripts/validate.py` — 全量校验器（立项锁九项门 / 故事梗概锚点 / 开场钩子 / 导演风格转译 / 六段式 / 图号对齐 / 口型 / 参考音频 / 音色拼接 / 表演 / 五视图 / 禁用字段 / HTML 六标签同步）
-- `assets/project_template/` — 新项目数据模板（data.py 含 SYNOPSIS / DIRECTOR_STYLE / STYLE_OVERRIDE / OBS_CHAR/OBS_SCENE/OBS_PROP/IMGFX/VOICE_DESC/VOICE_LABEL（含 0=旁白）/ 开场钩子镜 / GUIDE_FRAMES=5+CONTEXT_FRAME_CHOICES+AUDIO_PIN_DISABLED+FPS+REPRO_SEC+OVERLAP_SEC+OVERLAP_TC 段间引导 v6 配置 / DUR+DUR_BY_NO+shot_guide 整数秒时长与同场景段级引导门 / PROP_KEYWORDS 道具连续性 / perf_data.py / asset_observer.py）
+- `scripts/shot_merge.py` — 严格合并与运镜规则（`can_merge` 同集/同场景/同人物/同说话人 ≤10s ≤26字、`merge_shots` 重排镜号与 PERF/LOOK_PHASE 溯源、`is_push_camera`/`strip_push` 同场景去推拉）
+- `scripts/director_pack.py` — 导演包生成器，输出与导演台 `director/pack.py` 对齐的 `.mmxpack.zip`（每镜提示词/时长/帧数/空素材槽 + 完整 timeline + `continuityEnabled=false` 与全段 `continuityFromPrev=false` + `output` 分辨率/比例档位）；`build_pack_files()` 同时导出各文件 JSON 文本供看板动态重建；`build_board.py` 内嵌其 base64 与文件源 base64
+- `scripts/validate.py` — 全量校验器（立项锁九项门 / 故事梗概锚点 / 开场钩子 / 导演风格转译 / 六段式 / 图号对齐 / 口型 / 参考音频 / 音色拼接 / 表演 / 五视图 / 禁用字段 / HTML 六标签同步 / 严格合并门 / 同场景禁推拉门 / 引导全局关闭门 / 导演包分辨率比例档位门）
+- `assets/project_template/` — 新项目数据模板（data.py 含 SYNOPSIS / DIRECTOR_STYLE / STYLE_OVERRIDE / OBS_CHAR/OBS_SCENE/OBS_PROP/IMGFX/VOICE_DESC/VOICE_LABEL（含 0=旁白）/ 开场钩子镜 / GUIDE_FRAMES=0 段间引导全局关闭配置 / DUR+DUR_BY_NO+shot_guide / 合并派生表 / PROP_KEYWORDS 道具连续性 / perf_data.py / asset_observer.py / shot_merge.py）
 - `references/v8-inheritance.md` — V8 继承内容索引（锁系统 / 六阶段 / 画风库 / 子引擎路径）
 - `references/i2va-pipeline.md` — 六产物管线 SOP（00 故事梗概 + 五步）+ Ref2VA 资产参考生视频
 - `references/prompt-formats.md` — 六产物提示词逐字段格式规范

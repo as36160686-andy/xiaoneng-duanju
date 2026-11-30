@@ -5,7 +5,63 @@
 import io, os, json, html, base64
 import data as D
 from build import ROOT, h3_prompt, voice_prompt, scene_of, assets_of, props_of, ref_assets_of
-from director_pack import build_pack
+from director_pack import build_pack, build_pack_files, ASPECTS, MP_OPTIONS, DEFAULT_ASPECT, DEFAULT_MP
+
+PACK_JS = r'''
+const PACK_FILES_B64='__PACK_FILES_B64__';
+const ASPECTS=__ASPECTS_JSON__;
+const DEF_ASPECT=__DEF_ASPECT__;
+const DEF_MP=__DEF_MP__;
+const CRC_TABLE=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[n]=c>>>0;}return t;})();
+function crc32(u8){let c=0xFFFFFFFF;for(let i=0;i<u8.length;i++)c=CRC_TABLE[(c^u8[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0;}
+function resolutionFor(ar,mp){const row=ASPECTS[ar];if(!row)throw new Error('未知画面比例: '+ar);const [wr,hr]=row;const scale=Math.sqrt(mp*1024*1024/(wr*hr));const mult=32;return {width:Math.round(wr*scale/mult)*mult,height:Math.round(hr*scale/mult)*mult};}
+function makeZip(files){
+ const enc=new TextEncoder(),locals=[],central=[];let off=0;
+ for(const [name,text] of Object.entries(files)){
+  const nb=enc.encode(name),db=enc.encode(text),crc=crc32(db);
+  const lh=new Uint8Array(30+nb.length),lv=new DataView(lh.buffer);
+  lv.setUint32(0,0x04034b50,true);lv.setUint16(4,20,true);lv.setUint16(6,0,true);lv.setUint16(8,0,true);
+  lv.setUint16(10,0,true);lv.setUint16(12,0x21,true);
+  lv.setUint32(14,crc,true);lv.setUint32(18,db.length,true);lv.setUint32(22,db.length,true);
+  lv.setUint16(26,nb.length,true);lv.setUint16(28,0,true);lh.set(nb,30);
+  locals.push(lh,db);
+  const ch=new Uint8Array(46+nb.length),cv=new DataView(ch.buffer);
+  cv.setUint32(0,0x02014b50,true);cv.setUint16(4,20,true);cv.setUint16(6,20,true);
+  cv.setUint16(8,0,true);cv.setUint16(10,0,true);cv.setUint16(12,0,true);cv.setUint16(14,0x21,true);
+  cv.setUint32(16,crc,true);cv.setUint32(20,db.length,true);cv.setUint32(24,db.length,true);
+  cv.setUint16(28,nb.length,true);cv.setUint16(30,0,true);cv.setUint16(32,0,true);
+  cv.setUint16(34,0,true);cv.setUint16(36,0,true);cv.setUint32(38,0,true);cv.setUint32(42,off,true);
+  ch.set(nb,46);central.push(ch);off+=lh.length+db.length;
+ }
+ const cdSize=central.reduce((a,b)=>a+b.length,0);
+ const eocd=new Uint8Array(22),ev=new DataView(eocd.buffer);
+ ev.setUint32(0,0x06054b50,true);ev.setUint16(4,0,true);ev.setUint16(6,0,true);
+ ev.setUint16(8,central.length,true);ev.setUint16(10,central.length,true);
+ ev.setUint32(12,cdSize,true);ev.setUint32(16,off,true);ev.setUint16(20,0,true);
+ return new Blob([...locals,...central,eocd],{type:'application/zip'});
+}
+document.getElementById('packBtn').onclick=()=>{
+ const ar=document.getElementById('aspectSel').value;
+ const mp=parseFloat(document.getElementById('mpSel').value);
+ let blob;
+ if(ar===DEF_ASPECT&&Math.abs(mp-DEF_MP)<1e-9){blob=new Blob([b64ToBytes(PACK_B64)],{type:'application/zip'});}
+ else{
+  const files=JSON.parse(new TextDecoder().decode(b64ToBytes(PACK_FILES_B64)));
+  const r=resolutionFor(ar,mp);
+  for(const k of ['pack.json','timeline.json']){
+   const o=JSON.parse(files[k]);
+   o.output.mode='fixed';o.output.width=r.width;o.output.height=r.height;
+   o.output.aspectRatio=ar;o.output.megapixels=mp;o.output.multiple=32;
+   files[k]=JSON.stringify(o,null,2)+'\n';
+  }
+  blob=makeZip(files);
+ }
+ const url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download='__TITLE__'+(ar===DEF_ASPECT&&Math.abs(mp-DEF_MP)<1e-9?'':'_'+ar.split(' ')[0].replace(':','x')+'_'+mp+'MP')+'_导演包.mmxpack.zip';
+ document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),2000);
+};
+'''
 
 
 def esc(s):
@@ -97,8 +153,27 @@ def build():
 
     payload = json.dumps([{'t': t, 'm': m, 'p': p} for t, m, p in prompts], ensure_ascii=False)
     total = sum(p['dur'] for p in pack_shots)
-    pack_bytes, _timeline = build_pack(pack_shots, guide_frames=getattr(D, 'GUIDE_FRAMES', 5))
+    # 导演包默认档位可由 data.py 覆盖；看板下拉导出时按选择重建 output 段
+    pack_aspect = getattr(D, 'PACK_ASPECT', DEFAULT_ASPECT)
+    pack_mp = float(getattr(D, 'PACK_MEGAPIXELS', DEFAULT_MP))
+    if pack_aspect not in {a[0] for a in ASPECTS} or pack_mp not in MP_OPTIONS:
+        raise ValueError(f'默认导演包档位非法：{pack_aspect} / {pack_mp}')
+    pack_bytes, _timeline = build_pack(pack_shots, guide_frames=getattr(D, 'GUIDE_FRAMES', 5),
+                                       aspect=pack_aspect, megapixels=pack_mp)
     pack_b64 = base64.b64encode(pack_bytes).decode('ascii')
+    pack_files, _tl2, _res = build_pack_files(pack_shots, guide_frames=getattr(D, 'GUIDE_FRAMES', 5),
+                                              aspect=pack_aspect, megapixels=pack_mp)
+    pack_files_b64 = base64.b64encode(json.dumps(pack_files, ensure_ascii=False).encode('utf-8')).decode('ascii')
+    aspect_opts = ''.join(f'<option value="{esc(a)}"{" selected" if a == pack_aspect else ""}>{esc(a)}</option>'
+                          for a, _, _ in ASPECTS)
+    mp_opts = ''.join(f'<option value="{m:g}"{" selected" if abs(m - pack_mp) < 1e-9 else ""}>{m:g} MP</option>'
+                      for m in MP_OPTIONS)
+    mp_label = '/'.join(f'{m:g}' for m in MP_OPTIONS)
+    pack_js = (PACK_JS.replace('__PACK_FILES_B64__', pack_files_b64)
+                      .replace('__ASPECTS_JSON__', json.dumps({a: [w, h] for a, w, h in ASPECTS}, ensure_ascii=False))
+                      .replace('__DEF_ASPECT__', json.dumps(pack_aspect, ensure_ascii=False))
+                      .replace('__DEF_MP__', json.dumps(pack_mp))
+                      .replace('__TITLE__', D.TITLE.replace("'", "\\'")))
 
     doc = f'''<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>《{D.TITLE}》短剧 · 五步管线工作台（含 00 故事梗概）</title>
@@ -127,7 +202,9 @@ th,td{{border:1px solid var(--line);padding:8px;text-align:left;vertical-align:t
 .ct{{font-weight:600}} .cm{{color:var(--mut);font-size:12px}}
 .copy{{border:1px solid var(--accent);color:var(--accent);background:transparent;border-radius:6px;padding:5px 14px;cursor:pointer;font-size:12px}}
 .copy:hover{{background:var(--accent);color:var(--on-ink)}} .copy.done{{border-color:var(--ok);color:var(--ok)}}
-.packbtn{{margin-left:auto;border:1px solid var(--accent);background:var(--accent);color:var(--on-ink);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer}}
+.pkctl{{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut)}}
+.pkctl select{{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:5px 8px;font-size:12px;cursor:pointer}}
+.packbtn{{border:1px solid var(--accent);background:var(--accent);color:var(--on-ink);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer}}
 .packbtn:hover{{filter:brightness(1.08)}}
 .theme{{margin-left:auto;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer}}
 .theme:hover{{border-color:var(--accent);color:var(--accent)}}
@@ -137,7 +214,7 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 <header><h1>《{D.TITLE}》短剧 · 五步管线工作台</h1>
 <div class="sub">{esc(D.SOURCE)}｜资产图直接参考生视频（V8 Ref2VA）｜00 故事梗概 → 剧本 → 分镜脚本 → 资产图提示词 → 音色参考提示词 → H3 视频提示词</div>
 <div class="stats"><div class="stat">镜头 <b>{len(D.SHOTS)}</b></div><div class="stat">总时长 <b>{total:.0f}s</b></div>
-<div class="stat">资产 <b>{len(D.ASSETS)}</b></div><div class="stat">音色 <b>{len(D.VOICE_DESC)}</b></div><div class="stat">H3 提示词 <b>{len(D.SHOTS)}</b></div>{f'<div class="stat">导演风格 <b>{esc(slug)}</b></div>' if slug else ''}<button id="packBtn" class="packbtn" type="button">导出导演包</button><button id="themeBtn" class="theme" type="button">深色模式</button></div></header>
+<div class="stat">资产 <b>{len(D.ASSETS)}</b></div><div class="stat">音色 <b>{len(D.VOICE_DESC)}</b></div><div class="stat">H3 提示词 <b>{len(D.SHOTS)}</b></div>{f'<div class="stat">导演风格 <b>{esc(slug)}</b></div>' if slug else ''}<label class="pkctl">画面比例 <select id="aspectSel" aria-label="导演包画面比例">{aspect_opts}</select></label><label class="pkctl">分辨率 <select id="mpSel" aria-label="导演包分辨率">{mp_opts}</select></label><button id="packBtn" class="packbtn" type="button">导出导演包</button><button id="themeBtn" class="theme" type="button">深色模式</button></div></header>
 <nav>
 <button class="on" data-t="t0">00 故事梗概</button><button data-t="t1">01 剧本</button><button data-t="t2">02 分镜脚本</button>
 <button data-t="t3">03 资产图提示词</button><button data-t="t4">04 音色参考提示词</button>
@@ -149,19 +226,13 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 <div id="t2" class="tab"><div class="note">每镜按数据里的 dur（整数秒 4–10s，一镜一段）。资产图直接作为参考图生成视频，不再经分镜图环节。</div>{board_html}</div>
 <div id="t3" class="tab"><div class="note">Qwen Image 2.1 文生图。角色=3:4 白底上下分区五视图设定板；场景=镜头视角无人空镜；道具=单张白底写实照。</div>{''.join(asset_cards)}</div>
 <div id="t4" class="tab"><div class="note">Qwen3-TTS VoiceDesign 音色描述：基础音色, 音色质感, 情感状态, 风格场景, 自定义描述.。生成的 wav 作 H3 参考音频，仅取声音、不驱动台词与口型。</div>{''.join(voice_cards)}</div>
-<div id="t5" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符按<b>本镜出现顺序</b>重排（&lt;Subject 1&gt;/&lt;Picture 1&gt;、2、3…，每镜重新从 1 开始），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。点头部「导出导演包」下载 .mmxpack.zip，在导演台导入后各镜提示词/时长/素材槽一次成形，之后只需逐镜上传资产图与音频。</div>{''.join(h3_cards)}</div>
+<div id="t5" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符按<b>本镜出现顺序</b>重排（&lt;Subject 1&gt;/&lt;Picture 1&gt;、2、3…，每镜重新从 1 开始），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.4MP = 864×480）；导入导演台后各镜提示词/时长/素材槽一次成形，只需逐镜上传资产图与音频。</div>{''.join(h3_cards)}</div>
 </main>
 <script>
 const P={payload};
 const PACK_B64='{pack_b64}';
 function b64ToBytes(s){{const bin=atob(s);const a=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i);return a;}}
-document.getElementById('packBtn').onclick=()=>{{
- const blob=new Blob([b64ToBytes(PACK_B64)],{{type:'application/zip'}});
- const url=URL.createObjectURL(blob);const a=document.createElement('a');
- a.href=url;a.download='{D.TITLE}_导演包.mmxpack.zip';
- document.body.appendChild(a);a.click();a.remove();
- setTimeout(()=>URL.revokeObjectURL(url),2000);
-}};
+{pack_js}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{{
  document.querySelectorAll('nav button').forEach(x=>x.classList.remove('on'));
  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
