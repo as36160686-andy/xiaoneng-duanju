@@ -1,0 +1,458 @@
+# -*- coding: utf-8 -*-
+"""全量校验器 — 六产物管线（00故事梗概 + 五步，资产图直接参考生视频 V8 Ref2VA）
+校验：故事梗概锚点 / 开场钩子旁白 / 导演风格转译 / 逐镜 txt / H3 六段式 / 图号对齐(Sx=x==N) /
+      口型 / 表演镜头 / 角色五视图 / 场景镜头视角 / 道具单张 / 无分镜图残留 / 禁用字段 /
+      HTML 六标签同步。
+用法：cd _构建 && python validate.py   退出码 0 = 全部通过
+"""
+import io, os, sys, re, json, base64, zipfile
+import data as D
+from build import ROOT, h3_prompt, voice_prompt, ref_assets_of
+
+SIX = ['subject_definitions:', 'summary:', 'retention_analysis:', 'detailed_description:',
+       'overall_soundscape:', 'non_diegetic_music:']
+FIVEVIEW = ['3:4的白底角色设定图', '上下两个区域', '面部特写二个视图', '左侧90度',
+            '全身三视图', '正面无头部', '背面有头部', '五条绝对基准',
+            '脚底线、髋线、肩线、颈部切断面对齐下巴底、身高比例']
+
+
+def check():
+    errs = []
+    roles = {n for n, a in D.ASSETS.items() if a['type'] == '角色'}
+    txt_dir = os.path.join(ROOT, '逐镜投喂')
+
+    # 0) 00 故事梗概（创作初衷锚点）
+    sy = getattr(D, 'SYNOPSIS', None)
+    if not sy:
+        errs.append(('故事梗概', '缺 SYNOPSIS 数据'))
+    else:
+        sp = os.path.join(ROOT, '00_故事梗概.md')
+        if not os.path.exists(sp):
+            errs.append(('故事梗概', '缺 00_故事梗概.md'))
+        else:
+            st = io.open(sp, encoding='utf-8').read()
+            for k in ('一句话梗概', '创作初衷', '主题', '改编铁律', '开场钩子'):
+                if k not in st:
+                    errs.append(('故事梗概', f'缺段 {k}'))
+        for k in ('logline', 'intent', 'theme', 'structure', 'arcs', 'hook', 'redlines'):
+            if k not in sy:
+                errs.append(('故事梗概', f'SYNOPSIS 缺键 {k}'))
+    hooks = [s for s in D.SHOTS if s.get('tag') == '开场钩子·旁白']
+    if not hooks:
+        errs.append(('开场钩子', '无 tag=开场钩子·旁白 的镜'))
+    for s in hooks:
+        if s['speaker'] != 0:
+            errs.append((s['code'], '开场钩子须用 speaker=0 画外旁白'))
+        if not s['line']:
+            errs.append((s['code'], '开场钩子缺旁白词'))
+
+    # 1) 逐镜 txt 存在且完整
+    files = set(os.path.splitext(f)[0] for f in os.listdir(txt_dir)) if os.path.isdir(txt_dir) else set()
+    want = set(s['code'] for s in D.SHOTS)
+    if files != want:
+        errs.append(('TXT', f'缺失={sorted(want-files)} 多余={sorted(files-want)}'))
+
+    tbl = {}
+    for s in D.SHOTS:
+        fp = os.path.join(txt_dir, s['code'] + '.txt')
+        if not os.path.exists(fp):
+            continue
+        t = io.open(fp, encoding='utf-8').read()
+        tbl[s['code']] = t
+
+        # 2) 看板六段式 + 段序 + 时长 ≤5
+        for k in SIX:
+            if k not in t:
+                errs.append((s['code'], '缺六段字段 ' + k))
+        pos = [t.find(k) for k in SIX]
+        if pos != sorted(pos) or -1 in pos:
+            errs.append((s['code'], '六段顺序错乱'))
+        # 整数秒门（v6）：4–10s 整数，且与 DUR_BY_NO 单一真相源一致（模板可空）
+        if not isinstance(s['dur'], int) or not (4 <= s['dur'] <= 10):
+            errs.append((s['code'], f'时长 {s["dur"]}s 非 4–10s 整数秒'))
+        _dbn = getattr(D, 'DUR_BY_NO', {})
+        if s.get('no') and s['no'] in _dbn and s['dur'] != _dbn[s['no']]:
+            errs.append((s['code'], f'时长 {s["dur"]}s != DUR_BY_NO[{s["no"]}]={_dbn[s["no"]]}'))
+        # 一镜到底门：长镜(≥8s)必须标注，短镜不得误带
+        if s['dur'] >= 8 and '一镜到底' not in t:
+            errs.append((s['code'], '长镜缺「一镜到底」标注'))
+        if s['dur'] < 8 and '一镜到底' in t:
+            errs.append((s['code'], '非长镜却带「一镜到底」标注'))
+        # 道具连续性门：props 挂载道具须在正文被提及；数据正文禁非规范英文残留
+        _pkw = getattr(D, 'PROP_KEYWORDS', {13:['斧'], 14:['绣鞋','鞋'], 15:['斗篷','彩羽'], 16:['书卷','书','线装'], 17:['折扇','扇']})
+        if s.get('tag') != '开场钩子·旁白':
+            _body = s['frame'] + s['action'] + s['micro'] + s['line']
+            for _p in s['props']:
+                if _p in _pkw and not any(k in _body for k in _pkw[_p]):
+                    errs.append((s['code'], f'props[{_p}] 正文零提及→道具凭空出现'))
+        for _f in ('frame','action','micro','expression','eyes','camera'):
+            _en = [w for w in re.findall(r'[A-Za-z]{3,}', str(s.get(_f,''))) if w.lower() != 'fps']
+            if _en:
+                errs.append((s['code'], f'字段 {_f} 含英文残留 {sorted(set(_en))}'))
+        # 跨镜视觉连续性门（v1.6.7 通用）：若项目登记了 LOOK_PHASE 阶段覆盖，
+        # 则本镜主体定义/retention 必须与 D.imgfx_of(s,n)/D.look_of(s,n) 一致；
+        # 出现基准外观词而本镜已换阶段（如砍指后仍写六指）即 FAIL。
+        if hasattr(D, 'LOOK_PHASE') and D.LOOK_PHASE and hasattr(D, 'look_of'):
+            _defs = t.split('subject_definitions:')[1].split('summary:')[0] if 'subject_definitions:' in t else ''
+            _ret = t.split('retention_analysis:')[1].split('detailed_description:')[0] if 'retention_analysis:' in t else ''
+            _roles = [c for c in s['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
+            _refs_here = ref_assets_of(s)
+            _loc = {g: i + 1 for i, g in enumerate(_refs_here)}
+            for _n in _roles:
+                if _n not in D.LOOK_PHASE or _n not in _loc:
+                    continue
+                _want_img = D.imgfx_of(s, _n)
+                _want_look = D.look_of(s, _n)
+                _sub = next((ln for ln in _defs.splitlines() if ln.startswith(f'<Subject {_loc[_n]}>')), '')
+                _rl = next((ln for ln in _ret.splitlines() if f'<Subject {_loc[_n]}>' in ln), '')
+                # 基准专属词 = 基准里出现、本镜阶段覆盖里没有的短语（按顿号/逗号切）
+                _base_seg = set(x for x in re.split(r'[、，]', D.IMGFX.get(_n, '')) if len(x) >= 3)
+                _want_seg = set(x for x in re.split(r'[、，]', _want_img) if len(x) >= 3)
+                _stale = [x for x in _base_seg - _want_seg if x in _sub]
+                if _stale:
+                    errs.append((s['code'], f'角色{_n}主体定义残留过期外观 {_stale[:2]}（阶段未同步）'))
+                if _want_look not in _rl and _want_look.replace('身穿', '') not in _rl:
+                    errs.append((s['code'], f'角色{_n} retention 未用本阶段外观锚'))
+        # 无 I2VA / 旧协议残留（<Picture N> 是新格式合法 token，不能整串禁）
+        for k in ['For the target video', 'integrated_multimodal_description:',
+                  '严格按照 <Picture 1>', 'duration_seconds:', 'Reference assets (<=9):', '=@']:
+            if k in t:
+                errs.append((s['code'], '残留旧字段 ' + k))
+
+        # 3) 图号对齐：定义号/retention 号 == 本镜段内槽位 1..N（非资产全局号）；(SN) x==N
+        refs = ref_assets_of(s)
+        loc = {g: i + 1 for i, g in enumerate(refs)}
+        slots = list(range(1, len(refs) + 1))
+        defs_block = t.split('subject_definitions:')[1].split('summary:')[0]
+        defs = re.findall(r'<Subject (\d+)>=', defs_block)
+        if [int(x) for x in defs] != slots:
+            errs.append((s['code'], f'定义号 {defs} != 段内槽位 {slots}（资产 {refs}）'))
+        for n, line in zip(slots, defs_block.strip().split('\n')):
+            if f'（来自 <Picture {n}>）' not in line:
+                errs.append((s['code'], f'定义缺 <Picture {n}>'))
+            if D.ASSETS[refs[n - 1]]['type'] == '角色' and '音色：' not in line:
+                errs.append((s['code'], f'角色定义缺音色 {n}'))
+        ret_block = t.split('retention_analysis:')[1].split('detailed_description:')[0]
+        rets = re.findall(r'<Subject (\d+)>（出现于', ret_block)
+        if [int(x) for x in rets] != slots:
+            errs.append((s['code'], f'retention号 {rets} != 段内槽位 {slots}'))
+        if 'fully_preserved' not in ret_block:
+            errs.append((s['code'], 'retention 缺 fully_preserved'))
+        for mm in re.finditer(r'<Subject (\d+)>（S(\d+)）', t):
+            if mm.group(1) != mm.group(2):
+                errs.append((s['code'], '(S)错位 ' + mm.group(0)))
+
+        # 4) 表演 / 镜头语言 / 台词 / 口型
+        e, ex, ey, micro, cam = D.PERF[s['no']]
+        for k in [f'情绪为{e}', f'表情{ex}', f'眼神{ey}', f"{s['dur']} 秒内{micro}",
+                  '[Shot 1]', cam]:
+            if k not in t:
+                errs.append((s['code'], 'H3缺 ' + k[:20]))
+        if s['line']:
+            if f"<d>[Chinese] {s['line']}</d>" not in t:
+                errs.append((s['code'], '台词未逐字进<d>'))
+            if s['speaker'] != 0 and '严格对口型（lip-sync）' not in t:
+                errs.append((s['code'], '缺口型锁'))
+            if s['speaker'] == 0:
+                if '旁白不出镜' not in t:
+                    errs.append((s['code'], '旁白未声明不出镜'))
+            elif s['speaker']:
+                sp = D.ASSETS[s['speaker']]['name']
+                if s['speaker'] not in loc or f"<Subject {loc[s['speaker']]}>（S{loc[s['speaker']]}）" not in t:
+                    errs.append((s['code'], '未以<Subject N>（SN）点名说话人 ' + sp))
+                for c in roles:
+                    if c in s['chars'] and c != s['speaker'] and c in loc:
+                        if f"<Subject {loc[c]}>（{D.ASSETS[c]['name']}）" not in t or '保持闭口' not in t:
+                            errs.append((s['code'], '未锁另一人 ' + D.ASSETS[c]['name']))
+        else:
+            if '保持闭口，不做说话或口型动作' not in t:
+                errs.append((s['code'], '无台词镜缺闭口锁'))
+
+        # 4a) 段间引导安全模式 v6：音频 pin 已源码关闭 + 合法帧档位 + 非 <d> 区零说话语义
+        frames = getattr(D, 'GUIDE_FRAMES', 0)
+        sec = getattr(D, 'OVERLAP_SEC', 0.0)
+        tc = getattr(D, 'OVERLAP_TC', '00:00.000')
+        fps = getattr(D, 'FPS', 24)
+        audio_sec = getattr(D, 'AUDIO_GUIDE_SEC', getattr(D, 'AUDIO_GUIDE_FRAMES', 24) / fps)
+        margin = getattr(D, 'SILENCE_MARGIN', 0.0)
+        repro_sec = getattr(D, 'REPRO_SEC', frames / fps if frames else 0.0)
+        choices = getattr(D, 'CONTEXT_FRAME_CHOICES', (5, 22, 39, 56))
+        _guide_fn = getattr(D, 'shot_guide', None)
+        guided = (_guide_fn(s) if _guide_fn else (bool(frames) and s['no'] > 1))
+        if frames:
+            crop_sec = frames / fps
+            # v6 硬门①：音频 pin 须已源码关闭；否则裁切须 > 音频窗口（旧物理约束复活）
+            if not getattr(D, 'AUDIO_PIN_DISABLED', False) and crop_sec <= audio_sec + 1e-6:
+                errs.append(('GUIDE', f'音频pin未关且裁切 {crop_sec:.3f}s ≤ 音频窗口 {audio_sec}s → 开头残留旧音频'))
+            # v6 硬门②：帧数须在导演台合法档位
+            if frames not in choices:
+                errs.append(('GUIDE', f'GUIDE_FRAMES={frames} 非法档位（应 {choices}）'))
+            # v6 硬门③：段尾定格须 ≥ 裁切点，保证下段 pin 到闭口区
+            if sec < crop_sec - 1e-6:
+                errs.append(('GUIDE', f'段尾定格 {sec}s < 裁切 {crop_sec:.3f}s → 下段可能 pin 到说话画面'))
+            if guided and f'末 {sec} 秒画面收势定格' not in t:
+                errs.append((s['code'], '缺段尾画面定格收势'))
+            if guided:
+                if '[video continuation + reference generation]' not in t:
+                    errs.append((s['code'], '非首段缺续接前缀'))
+                sum_block = t.split('summary:')[1].split('retention_analysis:')[0]
+                if '静止画面复现区' not in sum_block:
+                    errs.append((s['code'], '段首缺静止画面复现区'))
+                if f'共 {repro_sec} 秒' not in t:
+                    errs.append((s['code'], '段首复现区缺秒数标注'))
+                detail = t.split('detailed_description:')[1].split('overall_soundscape:')[0]
+                # 官方 §5：[Shot 1] 只复现 Guide 区，新剧情须 From … without a cut 起
+                if f'From {tc}, without a cut' not in detail:
+                    errs.append((s['code'], '新剧情缺 From … without a cut 起点（与 Guide 抢时间窗）'))
+                else:
+                    repro = detail.split(f'00:00.000–{tc}')[1].split(f'From {tc}, without a cut')[0]
+                    if '<d>' in repro:
+                        errs.append((s['code'], '复现区内出现台词 <d>'))
+                    if s['line'] and not re.search(r'From [\d:.]+, without a cut,[\s\S]*?<d>', detail):
+                        errs.append((s['code'], '台词未落在 From 新剧情段'))
+            # ★硬门③（提示词层·本次根治）：非台词区零说话语义词。
+            # H3 只认 <d> 驱动说话；summary/复现区/段尾/soundscape 出现「台词/补说/尾字/开口…」
+            # 即使否定式也会激活说话意图却无 <d> 内容 → 模型自编台词 → 开头乱说。
+            # 只扫三个「非台词区」（台词段含 <d> 与紧邻的口型锁，完全不碰，避免误伤）。
+            banned = ('台词', '说话', '开口', '发声', '收音', '尾字', '新起句', '补说', '续说',
+                      '口型', '闭口', '喙', '新音节', '音节', '吞咽', '混响', '无残留人声')
+
+            def _scan(zname, zone):
+                for w in banned:
+                    if w in zone:
+                        i = zone.index(w)
+                        errs.append((s['code'], f'{zname}非台词区含说话语义词[{w}] → 开头乱说：{zone[max(0,i-12):i+12]}'))
+                        return
+
+            _scan('summary', t.split('summary:')[1].split('retention_analysis:')[0])
+            _scan('soundscape', t.split('overall_soundscape:')[1].split('non_diegetic_music:')[0])
+            detail = t.split('detailed_description:')[1].split('overall_soundscape:')[0]
+            if guided and f'From {tc}, without a cut' in detail:
+                _scan('复现区', detail.split(f'From {tc}, without a cut')[0])
+            tail_mark = f'末 {sec} 秒画面收势定格'
+            if tail_mark in detail:
+                _scan('段尾', detail.split(tail_mark)[1])
+
+        # 4b) 参考音频：仅作声音参考，不驱动台词/口型
+        vd = getattr(D, 'VOICE_DESC', {})
+        bird_key = next((k for k, lab in getattr(D, 'VOICE_LABEL', {}).items()
+                         if '鸟' in lab or '鹦鹉' in lab), None)
+        audio_n = (s['speaker'] if s['speaker'] in vd
+                   else bird_key if s['line'] and bird_key
+                   else next((c for c in roles if c in vd), None))
+        # 参考音频按定义行顺序占 audio 1/2/3（导演台音频槽，与图片槽独立）；正文靠 (SN) 绑定
+        n_role_audio = sum(1 for g in refs if D.ASSETS[g]['type'] == '角色')
+        extra_audio = 1 if (audio_n is not None and audio_n not in refs) else 0
+        want_audio = list(range(1, n_role_audio + extra_audio + 1)) if audio_n is not None else []
+        got_audio = [int(x) for x in re.findall(r'<audio (\d+)>', defs_block)]
+        if got_audio != want_audio:
+            errs.append((s['code'], f'音频槽 {got_audio} != 段内顺序 {want_audio}'))
+        if got_audio and '仅作为声音参考' not in defs_block:
+            errs.append((s['code'], '参考音频未声明仅作声音参考'))
+        body_block = t.split('detailed_description:')[-1]
+        if re.search(r'<audio \d+>', body_block) or re.search(r'@音频\d+', body_block):
+            errs.append((s['code'], '正文残留音频占位符（应只在定义段声明，正文靠 (SN) 绑定音色）'))
+
+    # 5) 资产图：角色五视图 / 场景镜头视角 / 道具单张
+    for n, a in D.ASSETS.items():
+        p = D.ASSET_PROMPT.get(n, '')
+        if a['type'] == '角色':
+            for k in FIVEVIEW:
+                if k not in p:
+                    errs.append((f'图{n}', f'角色五视图缺 {k}'))
+            if '背面背面' in p:
+                errs.append((f'图{n}', '背面重复'))
+            if re.search(r'\d+岁', p):
+                errs.append((f'图{n}', '残留数字年龄'))
+        elif a['type'] == '场景':
+            for k in ('平视机位', '无人空镜', '真实纵深'):
+                if k not in p:
+                    errs.append((f'图{n}', f'场景缺镜头视角锚 {k}'))
+            if '等轴测' in p or '四十五度' in p:
+                errs.append((f'图{n}', '场景残留等轴测'))
+        elif a['type'] == '道具':
+            for k in ('单张完整画面', '无分格', '无手无人展示'):
+                if k not in p:
+                    errs.append((f'图{n}', f'道具缺单张锚 {k}'))
+            if '四格' in p:
+                errs.append((f'图{n}', '道具残留多格'))
+        if '画面上不应出现任何文字、水印或乱码符号' not in p:
+            errs.append((f'图{n}', '缺零文字末行'))
+
+    # 5b) 04 音色参考提示词：Qwen3-TTS 节点拼接顺序 + wav 文件名
+    for n, v in getattr(D, 'VOICE_DESC', {}).items():
+        p = voice_prompt(n)
+        want = ", ".join([v['base'], v['timbre'], v['emotion'], v['style'], v['custom']]) + '.'
+        if p != want:
+            errs.append((f'音频{n}', '音色提示词拼接顺序不符'))
+        if not v['audio'].endswith('.wav'):
+            errs.append((f'音频{n}', '参考音频文件名非 wav'))
+
+    # 6) 禁用字段全局扫描（无分镜图文件）
+    files = ['00_故事梗概.md', '01_剧本.md', '02_分镜脚本.md', '03_资产图提示词.md',
+             '04_音色参考提示词.md', '05_H3视频提示词.md', '00_新管线工作台.html']
+    files += ['逐镜投喂/' + f for f in os.listdir(txt_dir)] if os.path.isdir(txt_dir) else []
+    for name in files:
+        fp = os.path.join(ROOT, name)
+        if not os.path.exists(fp):
+            errs.append((name, '文件缺失'))
+            continue
+        t = io.open(fp, encoding='utf-8').read()
+        for k in ['negative prompt', '音色档案', '【负向】']:
+            if k.lower() in t.lower():
+                errs.append((name, '残留禁用字段 ' + k))
+    # 分镜图残留检查（不应再生成）
+    if os.path.exists(os.path.join(ROOT, '04_分镜图提示词.md')):
+        errs.append(('流程', '仍有 04_分镜图提示词.md（五步流程应无分镜图）'))
+
+    # 7) 时长账
+    over = [(s['code'], s['chars_line']) for s in D.SHOTS if s['chars_line'] > 26]
+    if over:
+        errs.append(('时长账', f'超26字未拆镜: {over}'))
+
+    # 7b) 镜头语言门：推镜占比 ≤15%、景别覆盖 ≥4 类、frame 首段景别与 camera 对齐
+    LEVELS = ['特写', '中远景', '远景', '中景', '中近景', '近景']
+    push_no = [i for i, s in enumerate(D.SHOTS, 1) if '推' in D.PERF[i][4]]
+    push_ratio = len(push_no) / len(D.SHOTS)
+    if push_ratio > 0.15:
+        errs.append(('镜头', f'推镜 {len(push_no)}/{len(D.SHOTS)}={push_ratio:.0%} >15% 需按剧情克制'))
+    level_set = set()
+    for i, s in enumerate(D.SHOTS, 1):
+        cam = D.PERF[i][4]
+        lv = next((L for L in LEVELS if cam.startswith(L)), None)
+        if lv:
+            level_set.add(lv)
+            first = s['frame'].split('，')[0]
+            if not first.startswith(lv):
+                errs.append((s['code'], f'frame景别「{first[:6]}」≠camera「{lv}」'))
+    need_levels = min(4, len(D.SHOTS))
+    if len(level_set) < need_levels:
+        errs.append(('镜头', f'景别仅 {len(level_set)} 类 {level_set} <{need_levels}'))
+
+    # 7b) 导演风格覆盖层：选了风格则参数必须注入、禁风格名入正文；未选则不得污染
+    slug = getattr(D, 'DIRECTOR_STYLE', None)
+    ov = getattr(D, 'STYLE_OVERRIDE', None)
+    if slug:
+        if not ov:
+            errs.append(('风格', f'DIRECTOR_STYLE={slug} 但缺 STYLE_OVERRIDE'))
+        else:
+            for k in ('camera', 'light', 'edit', 'perf'):
+                if not ov.get(k):
+                    errs.append(('风格', f'STYLE_OVERRIDE 缺 {k}'))
+            for code, t in tbl.items():
+                if '导演风格要求（按下列可执行参数体现，不写风格名）：' not in t:
+                    errs.append((code, '缺风格参数行'))
+                for k in ('camera', 'light', 'edit', 'perf'):
+                    if ov.get(k) and ov[k] not in t:
+                        errs.append((code, f'风格参数 {k} 未逐字注入'))
+        # 风格名（中文或英文 slug）不得出现在单镜正文
+        import importlib.util
+        sp = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'select_director.py')
+        name = slug
+        if os.path.exists(sp):
+            spec = importlib.util.spec_from_file_location('select_director', sp)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            name = mod.STYLES.get(slug, {}).get('name', slug)
+        for code, t in tbl.items():
+            if name in t or slug in t:
+                errs.append((code, f'风格名 {name} 进了正文（应只写参数）'))
+    else:
+        for code, t in tbl.items():
+            if '导演风格要求' in t:
+                errs.append((code, '未选风格却出现风格参数行'))
+
+    # 8) HTML 与逐镜 txt 同步
+    hp = os.path.join(ROOT, '00_新管线工作台.html')
+    if os.path.exists(hp):
+        h = io.open(hp, encoding='utf-8').read()
+        m = re.search(r'const P=(\[.*?\]);\n', h, re.S)
+        if not m:
+            errs.append(('HTML', '找不到 const P'))
+        else:
+            p = json.loads(m.group(1))
+            h3 = [x for x in p if '05 H3投喂原文' in x['t']]
+            for tag in ('t0', 't1', 't2', 't3', 't4', 't5'):
+                if f'data-t="{tag}"' not in h:
+                    errs.append(('HTML', f'缺标签 {tag}'))
+            unsync = [x['t'] for x in h3
+                      if x['p'] != tbl.get(x['t'].split(' · ')[0], '').rstrip('\n')]
+            if unsync:
+                errs.append(('HTML', f'H3不同步 {len(unsync)}: {unsync[:3]}'))
+            # 固定导航 + 仅内容滚动（用户裁定 2026-11-30，SKILL.md §3.1 第8条）
+            for needle, msg in (
+                ('html,body{height:100%}', '缺 html,body 高度 100%'),
+                ('display:flex;flex-direction:column;overflow:hidden', '缺 body flex 纵向布局'),
+                ('header{flex:0 0 auto', 'header 未固定'),
+                ('nav{flex:0 0 auto', 'nav 未固定'),
+                ('main{flex:1 1 auto', 'main 未占满剩余高度'),
+                ('min-height:0;overflow-y:auto', 'main 缺独立滚动'),
+                ("document.querySelector('main').scrollTop=0", '切 tab 未归零 main 滚动'),
+            ):
+                if needle not in h:
+                    errs.append(('HTML', f'布局门：{msg}'))
+            # 深浅主题切换（用户裁定 2026-11-30）：双主题变量 + 头部按钮 + localStorage 记忆 + 无硬编码浅色底
+            for needle, msg in (
+                ('html[data-theme="dark"]', '缺深色主题变量块'),
+                ('id="themeBtn"', '缺头部主题切换按钮'),
+                ("localStorage.getItem('duanju-theme')", '缺主题持久化读取'),
+                ("localStorage.setItem('duanju-theme',t)", '缺主题持久化写入'),
+                ("document.documentElement.dataset.theme==='dark'?'light':'dark'", '缺主题切换逻辑'),
+                ('background:var(--pre)', 'pre 背景未走主题变量'),
+                ('background:var(--note-bg)', 'note 提示背景未走主题变量'),
+            ):
+                if needle not in h:
+                    errs.append(('HTML', f'主题门：{msg}'))
+            # 导演包导出门：看板按钮 + 内嵌 mmxpack.zip 与逐镜 txt 逐字一致
+            for needle, msg in (
+                ('id="packBtn"', '缺头部「导出导演包」按钮'),
+                ('导出导演包', '缺导出导演包按钮文案'),
+                ("const PACK_B64='", '看板未内嵌导演包 zip'),
+                ('function b64ToBytes(', '缺 base64 解码下载逻辑'),
+            ):
+                if needle not in h:
+                    errs.append(('HTML', f'导演包门：{msg}'))
+            pm = re.search(r"const PACK_B64='([A-Za-z0-9+/=]+)'", h)
+            if not pm:
+                errs.append(('导演包', '看板缺内嵌 base64'))
+            else:
+                try:
+                    with zipfile.ZipFile(io.BytesIO(base64.b64decode(pm.group(1)))) as zf:
+                        names = set(zf.namelist())
+                        need = {'pack.json', 'shared_params/shared_params.json', 'timeline.json'}
+                        need |= {f'asset_groups/{i:02d}/group.json' for i in range(1, len(D.SHOTS) + 1)}
+                        if not need <= names:
+                            errs.append(('导演包', f'缺文件 {sorted(need - names)}'))
+                        meta = json.loads(zf.read('pack.json'))
+                        if meta.get('format') != 'minimax-h3-director-pack' or meta.get('formatVersion') != 1:
+                            errs.append(('导演包', 'pack.json 格式/版本不符'))
+                        tl = json.loads(zf.read('timeline.json'))
+                        if len(tl.get('segments') or []) != len(D.SHOTS):
+                            errs.append(('导演包', f'时间轴 {len(tl.get("segments") or [])} 镜 != {len(D.SHOTS)}'))
+                        for i, s in enumerate(D.SHOTS, 1):
+                            gj = json.loads(zf.read(f'asset_groups/{i:02d}/group.json'))
+                            if gj.get('prompt') != tbl.get(s['code'], '').rstrip('\n'):
+                                errs.append((s['code'], '导演包提示词与逐镜 txt 不一致'))
+                            if gj.get('durationSec') != s['dur']:
+                                errs.append((s['code'], '导演包时长与数据不一致'))
+                            # 段级引导门：同场景连续镜才开，换场/≤5s/首镜必须关
+                            want_guide = D.shot_guide(s)
+                            if gj.get('continuityFromPrev') is not want_guide:
+                                errs.append((s['code'], f'导演包段级引导 {gj.get("continuityFromPrev")!r} != {want_guide}'))
+                            if tl['segments'][i - 1].get('continuityFromPrev') is not want_guide:
+                                errs.append((s['code'], '时间轴段级引导标志不一致'))
+                            if i > 1 and D.SHOTS[i - 2]['scene'] != s['scene'] and gj.get('continuityFromPrev'):
+                                errs.append((s['code'], '换场景镜仍开段间引导（会串场景）'))
+                except Exception as exc:
+                    errs.append(('导演包', f'解析失败 {exc}'))
+    return errs
+
+
+if __name__ == "__main__":
+    errs = check()
+    talk = [s for s in D.SHOTS if s['line']]
+    print(f"项目《{D.TITLE}》: {len(D.SHOTS)}镜 台词镜{len(talk)} 资产{len(D.ASSETS)}")
+    print(f"校验错误数: {len(errs)}")
+    for e in errs[:20]:
+        print("  ", e)
+    sys.exit(0 if not errs else 1)
