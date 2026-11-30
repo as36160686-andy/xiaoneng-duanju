@@ -1,15 +1,18 @@
 # -*- coding: utf-8 -*-
 """全量校验器 — 六产物管线（00故事梗概 + 五步，资产图直接参考生视频 V8 Ref2VA）
-校验：故事梗概锚点 / 开场钩子旁白 / 导演风格转译 / 逐镜 txt / H3 六段式 / 图号对齐(Sx=x==N) /
+校验：故事梗概锚点 / 开场钩子模式（旁白 / 入戏 / 无，画外旁白可选）/ 导演风格转译 / 逐镜 txt / H3 六段式 / 图号对齐(Sx=x==N) /
       口型 / 表演镜头 / 角色五视图 / 场景镜头视角 / 道具单张 / 无分镜图残留 / 禁用字段 /
       HTML 六标签同步。
 用法：cd _构建 && python validate.py   退出码 0 = 全部通过
 """
 import io, os, sys, re, json, base64, zipfile
 import data as D
-from build import ROOT, h3_prompt, voice_prompt, ref_assets_of
+from build import (ROOT, h3_prompt, voice_prompt, ref_assets_of,
+                   hook_mode, hook_shots, voice_entries, HOOK_MODES,
+                   style_line, shot_style_type, ACTION_WORDS, free_speaker_key)
 from director_pack import (ASPECTS, MP_OPTIONS, DEFAULT_ASPECT,
-                           OFFICIAL_16_9_MP_OUTPUTS, resolution_from_selector)
+                           OFFICIAL_16_9_MP_OUTPUTS, resolution_from_selector,
+                           _slots_from_prompt, asset_image_map, audio_asset_map)
 from shot_merge import can_merge, is_push_camera
 try:
     import check_locks
@@ -63,14 +66,66 @@ def check():
         for k in ('logline', 'intent', 'theme', 'structure', 'arcs', 'hook', 'redlines'):
             if k not in sy:
                 errs.append(('故事梗概', f'SYNOPSIS 缺键 {k}'))
-    hooks = [s for s in D.SHOTS if s.get('tag') == '开场钩子·旁白']
-    if not hooks:
-        errs.append(('开场钩子', '无 tag=开场钩子·旁白 的镜'))
-    for s in hooks:
-        if s['speaker'] != 0:
-            errs.append((s['code'], '开场钩子须用 speaker=0 画外旁白'))
-        if not s['line']:
-            errs.append((s['code'], '开场钩子缺旁白词'))
+    # 0b) 开场钩子模式门（画外旁白为可选项，按剧本内容三选一）
+    try:
+        hm = hook_mode()
+    except ValueError as e:
+        hm = 'narration'
+        errs.append(('HOOK_MODE', str(e)))
+    hooks = hook_shots()
+    narr_shots = [s for s in D.SHOTS if s['speaker'] == 0]
+    _vpath = os.path.join(ROOT, '04_音色参考提示词.md')
+    _vtext = io.open(_vpath, encoding='utf-8').read() if os.path.exists(_vpath) else ''
+    if hm == 'narration':
+        if not (2 <= len(hooks) <= 3):
+            errs.append(('开场钩子', f'narration 模式需 2–3 镜钩子，实际 {len(hooks)}'))
+        for s in hooks:
+            if s.get('tag') != '开场钩子·旁白':
+                errs.append((s['code'], 'narration 钩子须 tag=开场钩子·旁白'))
+            if s['speaker'] != 0:
+                errs.append((s['code'], '开场钩子须用 speaker=0 画外旁白'))
+            if not s['line']:
+                errs.append((s['code'], '开场钩子缺旁白词'))
+        for s in narr_shots:
+            if s not in hooks:
+                errs.append((s['code'], '非开场钩子镜不得用 speaker=0 画外旁白'))
+        for k in ('VOICE', 'VOICE_DESC', 'VOICE_LABEL'):
+            if 0 not in getattr(D, k, {}):
+                errs.append(('旁白音色', f'{k} 缺 0 号画外旁白'))
+        if '## 音频0 ·' not in _vtext:
+            errs.append(('旁白音色', '04 音色缺 音频0 旁白条目'))
+    elif hm == 'in_scene':
+        if not (1 <= len(hooks) <= 3):
+            errs.append(('开场钩子', f'in_scene 模式需 1–3 镜钩子，实际 {len(hooks)}'))
+        for s in hooks:
+            if s.get('tag') != '开场钩子·入戏':
+                errs.append((s['code'], 'in_scene 钩子须 tag=开场钩子·入戏'))
+            if s['speaker'] == 0:
+                errs.append((s['code'], 'in_scene 模式禁用画外旁白（speaker=0）'))
+            if s['speaker'] and D.ASSETS.get(s['speaker'], {}).get('type') != '角色':
+                errs.append((s['code'], '入戏钩子说话人须为角色资产号'))
+            if not s['line'] and not s['action']:
+                errs.append((s['code'], '入戏钩子须有台词或动作'))
+        if narr_shots:
+            errs.append(('开场钩子', 'in_scene 模式全片不得有 speaker=0 画外旁白'))
+        if '## 音频0 ·' in _vtext:
+            errs.append(('旁白音色', 'in_scene 模式 04 不得输出 音频0 旁白条目'))
+    else:  # none
+        if hooks:
+            errs.append(('开场钩子', f'none 模式不得有钩子镜，实际 {len(hooks)}'))
+        if narr_shots:
+            errs.append(('开场钩子', 'none 模式全片不得有 speaker=0 画外旁白'))
+        if '## 音频0 ·' in _vtext:
+            errs.append(('旁白音色', 'none 模式 04 不得输出 音频0 旁白条目'))
+    if hm != 'narration':
+        for s in D.SHOTS:
+            fp = os.path.join(txt_dir, s['code'] + '.txt')
+            if os.path.exists(fp) and '画外旁白以' in io.open(fp, encoding='utf-8').read():
+                errs.append((s['code'], f'{hm} 模式 H3 残留画外旁白句式'))
+    _want_voices = {f'## 音频{n} ·' for n, _ in voice_entries()}
+    for _h in _want_voices:
+        if _h not in _vtext:
+            errs.append(('音色', f'04 缺音色条目 {_h}'))
 
     # 1) 逐镜 txt 存在且完整
     files = set(os.path.splitext(f)[0] for f in os.listdir(txt_dir)) if os.path.isdir(txt_dir) else set()
@@ -106,7 +161,7 @@ def check():
             errs.append((s['code'], '非长镜却带「一镜到底」标注'))
         # 道具连续性门：props 挂载道具须在正文被提及；数据正文禁非规范英文残留
         _pkw = getattr(D, 'PROP_KEYWORDS', {})
-        if s.get('tag') != '开场钩子·旁白':
+        if not str(s.get('tag') or '').startswith('开场钩子'):
             _body = s['frame'] + s['action'] + s['micro'] + s['line']
             for _p in s['props']:
                 if _p in _pkw and not any(k in _body for k in _pkw[_p]):
@@ -123,7 +178,7 @@ def check():
             _ret = t.split('retention_analysis:')[1].split('detailed_description:')[0] if 'retention_analysis:' in t else ''
             _roles = [c for c in s['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
             _refs_here = ref_assets_of(s)
-            _loc = {g: i + 1 for i, g in enumerate(_refs_here)}
+            _loc = {g: g for g in _refs_here}  # 全局编号：定义号即资产号
             for _n in _roles:
                 if _n not in D.LOOK_PHASE or _n not in _loc:
                     continue
@@ -145,28 +200,33 @@ def check():
             if k in t:
                 errs.append((s['code'], '残留旧字段 ' + k))
 
-        # 3) 图号对齐：定义号/retention 号 == 本镜段内槽位 1..N（非资产全局号）；(SN) x==N
+        # 3) 图号对齐（用户裁定 2026-11-30 晚）：定义号/retention 号 == 资产图全局号，
+        #    跨镜一致，不再「每镜从 1 重排」；导演台执行前自动压缩到 H3 位置 1..k。
         refs = ref_assets_of(s)
-        loc = {g: i + 1 for i, g in enumerate(refs)}
-        slots = list(range(1, len(refs) + 1))
+        loc = {g: g for g in refs}  # 全局号恒等映射，兼容后续说话人/音色门
+        slots = list(refs)
         defs_block = t.split('subject_definitions:')[1].split('summary:')[0]
         defs = re.findall(r'<Subject (\d+)>=', defs_block)
         if [int(x) for x in defs] != slots:
-            errs.append((s['code'], f'定义号 {defs} != 段内槽位 {slots}（资产 {refs}）'))
+            errs.append((s['code'], f'定义号 {defs} != 资产图全局号 {slots}（每镜重排已禁用）'))
+        if len(slots) > 9:
+            errs.append((s['code'], f'单镜引用资产图 {len(slots)} 张 > H3 上限 9：{slots}'))
         for n, line in zip(slots, defs_block.strip().split('\n')):
             if f'（来自 <Picture {n}>）' not in line:
-                errs.append((s['code'], f'定义缺 <Picture {n}>'))
-            if D.ASSETS[refs[n - 1]]['type'] == '角色' and '音色：' not in line:
+                errs.append((s['code'], f'定义缺 <Picture {n}>（须为全局资产号）'))
+            if D.ASSETS[n]['type'] == '角色' and '音色：' not in line:
                 errs.append((s['code'], f'角色定义缺音色 {n}'))
         ret_block = t.split('retention_analysis:')[1].split('detailed_description:')[0]
         rets = re.findall(r'<Subject (\d+)>（出现于', ret_block)
         if [int(x) for x in rets] != slots:
-            errs.append((s['code'], f'retention号 {rets} != 段内槽位 {slots}'))
+            errs.append((s['code'], f'retention号 {rets} != 资产图全局号 {slots}'))
         if 'fully_preserved' not in ret_block:
             errs.append((s['code'], 'retention 缺 fully_preserved'))
         for mm in re.finditer(r'<Subject (\d+)>（S(\d+)）', t):
             if mm.group(1) != mm.group(2):
                 errs.append((s['code'], '(S)错位 ' + mm.group(0)))
+            if int(mm.group(1)) not in slots:
+                errs.append((s['code'], f'说话人 (S{mm.group(1)}) 未挂本镜资产图 {slots}'))
 
         # 4) 表演 / 镜头语言 / 台词 / 口型
         e, ex, ey, micro, cam = D.PERF[s['no']]
@@ -193,6 +253,22 @@ def check():
         else:
             if '保持闭口，不做说话或口型动作' not in t:
                 errs.append((s['code'], '无台词镜缺闭口锁'))
+
+        # 4d) 风格参数按镜型匹配门（v1.6.17）：不得一股脑把同一套参数塞进所有镜
+        _typ = shot_style_type(s)
+        _expect_style = style_line(s)
+        _detail0 = t.split('detailed_description:', 1)[-1].lstrip('\n')
+        if not _detail0.startswith(_expect_style + '\n'):
+            errs.append((s['code'], f'风格参数未按镜型 {_typ} 注入（与 style_line 不一致）'))
+        if _typ != 'action':
+            for w in ('快切连打', '武戏节奏', '拳脚', '格斗', '对打', '兵刃相接'):
+                if w in t:
+                    errs.append((s['code'], f'非武打镜残留动作档词「{w}」'))
+        else:
+            # 反错配：标了 action 档但本镜正文无武打内容 → 属于套模板，FAIL
+            body = ' '.join(str(s.get(k) or '') for k in ('tag', 'action', 'frame', 'micro'))
+            if not any(w in body for w in ACTION_WORDS):
+                errs.append((s['code'], '标 action 档但分镜正文无武打内容（应按内容判镜型）'))
 
         # 4a) 段间引导安全模式 v6：音频 pin 已源码关闭 + 合法帧档位 + 非 <d> 区零说话语义
         frames = getattr(D, 'GUIDE_FRAMES', 0)
@@ -241,7 +317,8 @@ def check():
             # 即使否定式也会激活说话意图却无 <d> 内容 → 模型自编台词 → 开头乱说。
             # 只扫三个「非台词区」（台词段含 <d> 与紧邻的口型锁，完全不碰，避免误伤）。
             banned = ('台词', '说话', '开口', '发声', '收音', '尾字', '新起句', '补说', '续说',
-                      '口型', '闭口', '喙', '新音节', '音节', '吞咽', '混响', '无残留人声')
+                      '口型', '闭口', '喙', '嘴唇', '发声部位', '新音节', '音节', '吞咽',
+                      '混响', '无残留人声')
 
             def _scan(zname, zone):
                 for w in banned:
@@ -261,18 +338,27 @@ def check():
 
         # 4b) 参考音频：仅作声音参考，不驱动台词/口型
         vd = getattr(D, 'VOICE_DESC', {})
-        bird_key = next((k for k, lab in getattr(D, 'VOICE_LABEL', {}).items()
-                         if '鸟' in lab), None)
+        free_key = free_speaker_key()
+        roles_here = [c for c in s['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
         audio_n = (s['speaker'] if s['speaker'] in vd
-                   else bird_key if s['line'] and bird_key
-                   else next((c for c in roles if c in vd), None))
-        # 参考音频按定义行顺序占 audio 1/2/3（导演台音频槽，与图片槽独立）；正文靠 (SN) 绑定
-        n_role_audio = sum(1 for g in refs if D.ASSETS[g]['type'] == '角色')
-        extra_audio = 1 if (audio_n is not None and audio_n not in refs) else 0
-        want_audio = list(range(1, n_role_audio + extra_audio + 1)) if audio_n is not None else []
+                   else free_key if s['line'] and free_key is not None
+                   else next((c for c in roles_here if c in vd), None))
+        # 参考音频全局号（用户裁定 2026-11-30 音频对称）：<audio G> 的 G=音色资产号+1，
+        # 跨镜一致、不再按定义行顺序重排；导演包音频槽 index=G-1，执行前压成 <Audio 1..j>。
+        # 期望集合 = 本镜角色资产的音色号+1（角色音色号==资产图号）+ 无资产发声体 audio_n+1。
+        want_set = set()
+        for g in refs:
+            if D.ASSETS[g]['type'] == '角色' and g in vd:
+                want_set.add(g + 1)
+        if audio_n is not None:
+            want_set.add(audio_n + 1)
         got_audio = [int(x) for x in re.findall(r'<audio (\d+)>', defs_block)]
-        if got_audio != want_audio:
-            errs.append((s['code'], f'音频槽 {got_audio} != 段内顺序 {want_audio}'))
+        if len(got_audio) != len(set(got_audio)):
+            errs.append((s['code'], f'音频全局槽重复：{got_audio}'))
+        if set(got_audio) != want_set:
+            errs.append((s['code'], f'音频全局号 {sorted(set(got_audio))} != 期望 {sorted(want_set)}'))
+        if len(got_audio) > 3:
+            errs.append((s['code'], f'单镜参考音频 {len(got_audio)} > H3 上限 3：{got_audio}'))
         if got_audio and '仅作为声音参考' not in defs_block:
             errs.append((s['code'], '参考音频未声明仅作声音参考'))
         body_block = t.split('detailed_description:')[-1]
@@ -383,10 +469,15 @@ def check():
                 if not ov.get(k):
                     errs.append(('风格', f'STYLE_OVERRIDE 缺 {k}'))
             for code, t in tbl.items():
-                if '导演风格要求（按下列可执行参数体现，不写风格名）：' not in t:
-                    errs.append((code, '缺风格参数行'))
+                _s = next((s for s in D.SHOTS if s['code'] == code), None)
+                if _s is None:
+                    continue
+                _detail0 = t.split('detailed_description:', 1)[-1].lstrip('\n')
+                if not _detail0.startswith(style_line(_s) + '\n'):
+                    errs.append((code, '缺风格参数行或未按镜型注入'))
                 for k in ('camera', 'light', 'edit', 'perf'):
-                    if ov.get(k) and ov[k] not in t:
+                    _po = ((getattr(D, 'STYLE_SHOT_PROFILES', None) or {}).get(shot_style_type(_s)) or {})
+                    if ov.get(k) and k not in _po and ov[k] not in t:
                         errs.append((code, f'风格参数 {k} 未逐字注入'))
         # 风格名（中文或英文 slug）不得出现在单镜正文
         import importlib.util
@@ -505,6 +596,61 @@ def check():
                         for key, want in want_res.items():
                             if (tl.get('output') or {}).get(key) != want:
                                 errs.append(('导演包', f'时间轴 output.{key} 与默认档位不符'))
+                        # ★21 图公共池 + 全局编号门：公共参数必须启用，共享槽位 = 全部资产图，
+                        #   每镜 refs 只能引用该镜 prompt 的全局号（<=9），且图文件真在包里。
+                        shared = json.loads(zf.read('shared_params/shared_params.json'))
+                        if shared.get('commonEnabled') is not True or (tl.get('global') or {}).get('commonEnabled') is not True:
+                            errs.append(('导演包', '公共参数未启用（commonEnabled 须为 true）'))
+                        want_idx = sorted(n - 1 for n in D.ASSETS)  # 资产号可跳号，按全局号入槽
+                        for label, arr in (('shared_params', shared.get('refs')),
+                                           ('timeline.global', (tl.get('global') or {}).get('refs'))):
+                            got = [int(r.get('index', -1)) for r in arr or [] if isinstance(r, dict)]
+                            if got != want_idx:
+                                errs.append(('导演包', f'{label} 公共池槽位 {got} != {want_idx}'))
+                        if len(D.ASSETS) > 21:
+                            errs.append(('导演包', f'资产图 {len(D.ASSETS)} 张 > 公共池上限 21'))
+                        image_map = asset_image_map(ROOT, D)
+                        by_idx = {int(r['index']): r for r in shared.get('refs') or [] if isinstance(r, dict)}
+                        for n, path in image_map.items():
+                            ref = by_idx.get(n - 1) or {}
+                            rel = ref.get('imageFile') or ''
+                            if not rel.startswith('shared_params/Picture'):
+                                errs.append((f'图{n}', f'公共池未挂资产图 {rel!r}'))
+                            elif rel not in names or not zf.read(rel):
+                                errs.append((f'图{n}', f'导演包缺资产图文件 {rel}'))
+                        # ★21 音频公共池门：共享槽位 = 全部音色资产号(0-based)，
+                        #   wav 文件真在包里；每镜 refAudios index=G-1=音色号。
+                        vd_all = getattr(D, 'VOICE_DESC', {}) or getattr(D, 'VOICE', {})
+                        want_aidx = sorted(int(v) for v in vd_all if 0 <= int(v) < 21)
+                        for label, arr in (('shared_params.refAudios', shared.get('refAudios')),
+                                           ('timeline.global.refAudios', (tl.get('global') or {}).get('refAudios'))):
+                            got = [int(r.get('index', -1)) for r in arr or [] if isinstance(r, dict)]
+                            if got != want_aidx:
+                                errs.append(('导演包', f'{label} 音频公共池槽位 {got} != {want_aidx}'))
+                        audio_map = audio_asset_map(ROOT, D)
+                        aidx = {int(r['index']): r for r in shared.get('refAudios') or [] if isinstance(r, dict)}
+                        for v, path in audio_map.items():
+                            ref = aidx.get(v) or {}
+                            rel = ref.get('audioFile') or ''
+                            if not rel.startswith('shared_params/Audio'):
+                                errs.append((f'音频{v}', f'公共池未挂参考音频 {rel!r}'))
+                            elif rel not in names or not zf.read(rel):
+                                errs.append((f'音频{v}', f'导演包缺参考音频文件 {rel}'))
+                        for i, s in enumerate(D.SHOTS, 1):
+                            pics, _auds = _slots_from_prompt(tbl.get(s['code'], ''))
+                            gseg = json.loads(zf.read(f'asset_groups/{i:02d}/group.json'))
+                            got = [int(r.get('index', -1)) for r in gseg.get('refs') or [] if isinstance(r, dict)]
+                            if got != [g - 1 for g in pics]:
+                                errs.append((s['code'], f'导演包段级槽位 {got} != 提示词全局号 {[g-1 for g in pics]}'))
+                            for r in gseg.get('refs') or []:
+                                n = int(r.get('index', -1)) + 1
+                                if r.get('imageFile') != by_idx.get(n - 1, {}).get('imageFile'):
+                                    errs.append((s['code'], f'段级图片 {n} 与公共池挂载不一致'))
+                            # 段级音频槽位 = 该镜 prompt 全局音频号-1，按出现顺序（与 <Audio j> 插入序一致）
+                            got_a = [int(r.get('index', -1)) for r in gseg.get('refAudios') or [] if isinstance(r, dict)]
+                            want_a = [g - 1 for g in _auds]
+                            if got_a != want_a:
+                                errs.append((s['code'], f'导演包段级音频槽 {got_a} != 提示词全局音频号 {want_a}'))
                         if not guided_any:
                             if (meta.get('output') or {}).get('continuityEnabled') is not False:
                                 errs.append(('导演包', '引导全局关闭但 output.continuityEnabled 非 false'))
@@ -538,12 +684,19 @@ def check():
                 try:
                     embedded = json.loads(base64.b64decode(mf.group(1)).decode('utf-8'))
                     with zipfile.ZipFile(io.BytesIO(base64.b64decode(pm.group(1)))) as zf:
-                        disk = {n: zf.read(n).decode('utf-8') for n in zf.namelist()}
+                        disk = {n: zf.read(n) for n in zf.namelist()}
+
+                    def _norm(v):
+                        # bytes 在 HTML 里编码为 {'__b64__': ...}，还原后与 zip 原始字节比对
+                        if isinstance(v, dict) and isinstance(v.get('__b64__'), str):
+                            return base64.b64decode(v['__b64__'])
+                        return v.encode('utf-8') if isinstance(v, str) else v
+
                     if set(embedded) != set(disk):
                         errs.append(('导演包', '内嵌文件源与内嵌 zip 文件清单不一致'))
                     else:
                         for n in disk:
-                            if embedded[n] != disk[n]:
+                            if _norm(embedded[n]) != disk[n]:
                                 errs.append(('导演包', f'内嵌文件源 {n} 与内嵌 zip 不一致'))
                                 break
                 except Exception as exc:

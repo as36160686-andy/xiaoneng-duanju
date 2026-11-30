@@ -146,6 +146,26 @@ STYLES = {
         edit='4–9 秒，每颗对话镜头出点后拖 0.5–1.5 秒',
         perf='绝对认真、人物不知道自己在喜剧里；表情中性，唯一破绽是眨眼变快',
         ai='先建正面对称死中构图，给主体一个过度认真的小动作，然后摄影机要么完全不动要么走直线'),
+    'tsui_hark': dict(name='徐克', kw=['武侠', '江湖', '剑', '侠义', '门派', '比武', '对决', '身段', '写意', '烟', '火', '灯笼', '诡谲', '灵动', '飞檐'],
+        camera='低机位仰拍让人物压过屋檐/树冠、人物沿纵深快速走位后急停、绕柱短弧、衣袂与发丝被风掀起的中近景；以本镜固定机位与景别为准，同场景不推拉',
+        light='烟雾/烛火/灯笼作为画面内可见光源、硬光 5:1–7:1、朱红与靛青来自真实材料（灯笼/绸缎/火光）而非调色覆盖、逆光勾轮廓',
+        edit='文戏固定机位内完成一个身段动作，情绪顶点留 6–8 秒不切长镜；切点落在视线转场或衣袂定格',
+        perf='身段先于表情，抬手/转身/袖摆带写意节奏；眼神先到动作后到，情绪高点靠一个短促定格；相反情绪可在同一镜内翻转',
+        ai='一条视频只装一个身段动作（抬袖/转身/踏枝/执灯）+ 一个可见环境元素（烟/火/风掀衣袂）；动作写起势—发力—收势三段，镜头固定或单一短弧、不做推拉',
+        shots={
+            'action': {
+                'edit': '仅武打镜：2–4 秒短镜快切连打，切点落在起势或衣袂定格；非武打镜禁用',
+                'perf': '仅武打镜：抬手/转身/袖摆带武戏节奏、身段先于表情；非武打镜禁用',
+            },
+            'emotion': {
+                'edit': '情绪顶点留 6–8 秒不切长镜，切点落在衣袂定格或视线转场',
+                'perf': '眼神先到动作后到，情绪高点靠一个短促定格；相反情绪同镜翻转',
+            },
+            'silent': {
+                'edit': '空镜固定机位完整呼吸，不切镜',
+                'perf': '无人物镜以风、光、道具微动承担情绪',
+            },
+        }),
 }
 
 REALISTIC = '写实默认（不注入风格）：真实写实风格、真实摄影机实拍质感，按剧情分配中远景/中景/中近景/近景/特写，推镜 ≤15%'
@@ -169,6 +189,9 @@ def emit_data(slug):
     print('# 把下面两行粘贴进项目 _构建/data.py（模块顶部即可）：')
     print(f'DIRECTOR_STYLE = "{slug}"  # {d["name"]}')
     print('STYLE_OVERRIDE = ' + json.dumps(override, ensure_ascii=False, indent=2))
+    if d.get('shots'):
+        print('# 按镜型注入：只有匹配镜型才写对应参数；无打戏剧本可不填 action 档')
+        print('STYLE_SHOT_PROFILES = ' + json.dumps(d['shots'], ensure_ascii=False, indent=2))
 
 
 def main():
@@ -176,7 +199,7 @@ def main():
     ap = argparse.ArgumentParser(description='导演风格选择门')
     ap.add_argument('--script', help='剧情文本或 .txt 路径：按内容推荐 3 个风格候选')
     ap.add_argument('--style', help='风格 slug：输出可粘贴进 data.py 的参数块')
-    ap.add_argument('--list', action='store_true', help='列出全部 20 位风格')
+    ap.add_argument('--list', action='store_true', help='列出全部 21 位风格')
     a = ap.parse_args()
 
     if a.list:

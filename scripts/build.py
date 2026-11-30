@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """通用六产物生成器 — 读项目 _构建/data.py，产出：
 00故事梗概 / 01剧本 / 02分镜脚本 / 03资产图提示词 / 04音色参考提示词 / 05_H3视频提示词 + 逐镜投喂/*.txt
-流程：故事梗概（创作初衷锚点）→ 剧本（含开场钩子旁白）→ 分镜脚本 → 资产图提示词 → 音色参考提示词 → H3视频提示词（V8 Ref2VA 资产参考生视频）。
+流程：故事梗概（创作初衷锚点）→ 剧本（开场钩子模式可选：旁白/入戏/无）→ 分镜脚本 → 资产图提示词 → 音色参考提示词 → H3视频提示词（V8 Ref2VA 资产参考生视频）。
 
 用法：把本文件与 assets/project_template/ 三个数据文件一起放到项目 _构建/，
       cd _构建 && python build.py
@@ -24,6 +24,58 @@ def assets_of(s):
 
 def roles_in(s):
     return [c for c in s['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
+
+
+# ---------- 无资产号发声体（通用能力，不绑定任何具体角色/动物）----------
+# 有些剧本存在「不出资产图但要出声」的主体（旁白之外的画外声、动物、灵体、机器等）。
+# 统一在 VOICE_LABEL 里用「无资产号」标注其编号；发声体的外观/声线由数据给，
+# 脚本只读这些字段，不预设任何具体主体与发声部位。BIRD_* 仅作旧项目向后兼容别名。
+def free_speaker_key():
+    for k, lab in (getattr(D, 'VOICE_LABEL', None) or {}).items():
+        if k == 0:
+            continue  # 0 是画外旁白，另有句式
+        if '无资产号' in str(lab) or '无参考图' in str(lab):
+            return k
+    return None
+
+
+def free_speaker(attr, default):
+    """读通用 FREE_SPEAKER_* 字段；未定义时回落旧 BIRD_* 别名，再回落 default。"""
+    return (getattr(D, 'FREE_SPEAKER_' + attr, None)
+            or getattr(D, 'BIRD_' + attr, None)
+            or default)
+
+
+# ---------- 开场钩子模式（画外旁白不是所有剧本都适用，按剧本内容三选一）----------
+# narration = 2–3 镜 speaker=0 画外旁白（先抛结论/悬念再发问）；
+# in_scene   = 1–3 镜剧中人物台词或无声动作钩子，全程无画外旁白、无音频0；
+# none       = 不设钩子镜，正片第一镜直接开场。
+HOOK_MODES = ('narration', 'in_scene', 'none')
+HOOK_LABEL = {'narration': '画外旁白钩子', 'in_scene': '入戏钩子（剧中人物/动作）',
+              'none': '直接入正片（无钩子镜）'}
+
+
+def hook_mode():
+    m = getattr(D, 'HOOK_MODE', 'narration')
+    if m not in HOOK_MODES:
+        raise ValueError(f'HOOK_MODE={m!r} 非法，只能是 {HOOK_MODES}')
+    return m
+
+
+def hook_shots():
+    """开场钩子镜：tag 以「开场钩子」开头（旁白 / 入戏两种）。"""
+    return [s for s in D.SHOTS if str(s.get('tag') or '').startswith('开场钩子')]
+
+
+def story_shots():
+    ids = {id(s) for s in hook_shots()}
+    return [s for s in D.SHOTS if id(s) not in ids]
+
+
+def voice_entries():
+    """04/看板要输出的音色条目：非旁白模式不生成音频0_旁白.wav。"""
+    return [(n, v) for n, v in D.VOICE_DESC.items()
+            if not (n == 0 and hook_mode() != 'narration')]
 
 
 def scene_of(s):
@@ -53,6 +105,8 @@ def build_synopsis():
     for name, desc in sy['arcs']:
         L += [f"- **{name}**：{desc}"]
     L += ["", "## 开场钩子设计", "", sy['hook'], "",
+          f"- **开场钩子模式**：`HOOK_MODE={hook_mode()}`（{HOOK_LABEL[hook_mode()]}）。"
+          "画外旁白为可选项，按剧本内容选择，不是所有剧本都加旁白。", "",
           "## 改编铁律（校验器锁定）", ""]
     for r in sy['redlines']:
         L.append(f"- {r}")
@@ -60,32 +114,49 @@ def build_synopsis():
     if slug:
         L += ["", "## 导演风格（第零步选择门）", "",
               f"- **选中风格**：{slug}（按故事梗概关键词匹配，见 `references/director-styles.md`）",
-              "- **注入方式**：只把镜头 / 光色 / 剪辑 / 表演参数转译进每条 H3；风格名不进正文。", ""]
+              "- **注入方式**：只把镜头 / 光色 / 剪辑 / 表演参数转译进 H3，且按镜型（action / emotion / dialogue / silent）分别注入匹配参数；风格名不进正文。", ""]
         for k, v in (getattr(D, 'STYLE_OVERRIDE', None) or {}).items():
-            L.append(f"- **{k}**：{v}")
+            L.append(f"- **{k}（通用）**：{v}")
+        profiles = getattr(D, 'STYLE_SHOT_PROFILES', None) or {}
+        if profiles:
+            L.append("- **按镜型覆盖**（仅本剧实际出现的镜型列出，其余镜不写该参数）：")
+            for typ, po in profiles.items():
+                if not any(shot_style_type(s) == typ for s in D.SHOTS):
+                    continue
+                for k, v in po.items():
+                    L.append(f"  - {typ} / {k}：{v}")
+        L.append(f"- **实际镜型分布**：{', '.join(f'{t}={sum(1 for s in D.SHOTS if shot_style_type(s)==t)}' for t in SHOT_STYLE_TYPES)}")
     return w("00_故事梗概.md", "\n".join(L) + "\n")
 
 
 # ============ 01 剧本 ============
 def build_script():
-    hooks = [x for x in D.SHOTS if x.get('tag') == '开场钩子·旁白']
+    hooks = hook_shots()
+    hm = hook_mode()
+    opening = (f"开场 {len(hooks)} 镜{HOOK_LABEL[hm]}" if hooks else "无钩子镜，正片直接开场")
     L = [f"# 《{D.TITLE}》短剧剧本 · 六产物管线版", "",
-         f"> {D.SOURCE}｜{len(D.SHOTS)} 镜 × {D.DUR}s = {len(D.SHOTS)*D.DUR:.0f}s｜{D.ASPECT}｜台词逐字保留｜开场 {len(hooks)} 镜画外旁白钩子", ""]
+         f"> {D.SOURCE}｜{len(D.SHOTS)} 镜 × {D.DUR}s = {len(D.SHOTS)*D.DUR:.0f}s｜{D.ASPECT}｜台词逐字保留｜{opening}", ""]
     if hooks:
-        L += ["## 开场钩子（画外旁白）", ""]
+        L += [f"## 开场钩子（{'画外旁白' if hm == 'narration' else '剧中人物/动作'}）", ""]
         for s in hooks:
-            L += [f"**[{s['code']}]** 场景：{scene_of(s)}｜画外旁白",
-                  f"- 画面：{s['frame']}", f"- 旁白：{s['line']}", ""]
+            if s['speaker'] == 0:
+                who, label = '画外旁白', '旁白'
+            elif s['speaker']:
+                who, label = D.ASSETS[s['speaker']]['name'], '台词'
+            else:
+                who, label = '动作', '动作'
+            L += [f"**[{s['code']}]** 场景：{scene_of(s)}｜{who}",
+                  f"- 画面：{s['frame']}", f"- {label}：{s['line'] or s['action']}", ""]
     for ep in D.EPISODE_TITLE:
         L += [f"## 第{ep}集 · {D.EPISODE_TITLE[ep]}", ""]
-        for s in [x for x in D.SHOTS if x['ep'] == ep and x.get('tag') != '开场钩子·旁白']:
+        for s in [x for x in story_shots() if x['ep'] == ep]:
             L.append(f"**[{s['code']}]** 场景：{scene_of(s)}｜在场：{'、'.join(assets_of(s)) or '无'}")
             L.append(f"- 动作：{s['action']}")
             if s['line']:
                 if s['speaker'] == 0:
                     who = '画外旁白'
                 else:
-                    who = D.ASSETS[s['speaker']]['name'] if s['speaker'] else D.BIRD_NAME
+                    who = D.ASSETS[s['speaker']]['name'] if s['speaker'] else free_speaker('NAME', '画外发声者')
                 L.append(f"- {who}：{s['line']}")
             else:
                 L.append(f"- {s['line'] or s['tag']}")
@@ -147,8 +218,11 @@ def build_voice():
          "> 出声节点：模型 `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` +「声音设计」，提示词字段填下方「音色提示词」；"
          "参考音频走「声音克隆 / Base 模型」节点生成 wav 后供 H3 挂载。", "",
          "> **参考音频仅作为声音参考**：H3 只取音色/语气，不照抄词句与节奏、不驱动口型；"
-         "台词与逐字口型以 H3 提示词 `<d>` 块为准。", ""]
-    for n, v in D.VOICE_DESC.items():
+         "台词与逐字口型以 H3 提示词 `<d>` 块为准。", "",
+         f"> **开场钩子模式**：`HOOK_MODE={hook_mode()}`（{HOOK_LABEL[hook_mode()]}）；"
+         + ("旁白音色见音频0。" if hook_mode() == 'narration'
+            else "本剧本不启用画外旁白，故不输出音频0_旁白.wav。"), ""]
+    for n, v in voice_entries():
         L += [f"## 音频{n} · {D.VOICE_LABEL[n]}", "",
               f"- **参考音频**：`{v['audio']}`｜**节点选择**：{v['node']}",
               f"- **自定义描述**：{v['custom']}",
@@ -160,7 +234,7 @@ def build_voice():
 # ============ 05 H3 视频提示词（V8 Ref2VA 六段式 · 资产图参考生视频） ============
 def ref_assets_of(s):
     """该镜参考资产图：角色(排除混入的道具号) → 场景 → 道具，去重。
-    返回资产图全局号；提示词里会按本镜顺序重编号为段内槽位（用户裁定 2026-11-30）。"""
+    返回资产图全局号；提示词保留这些全局号，跨镜一致（用户裁定 2026-11-30 晚）。"""
     refs = []
     for n in s['chars']:
         if D.ASSETS.get(n, {}).get('type') == '角色' and n not in refs:
@@ -174,32 +248,23 @@ def ref_assets_of(s):
 
 
 def renumber_h3(text, refs):
-    """★段内占位符重编号（用户裁定 2026-11-30）：
-    <Subject N>/<Picture N> 不按资产图全局序号，而按本镜出现顺序从 1 递增，每镜重新从 1 开始；
-    (SN) 同步跟随；参考音频按定义行顺序占 audio 1/2/3（导演台音频槽，与图片槽独立）；
-    上一段复现区引用本镜未挂载的主体时退化为纯名称，避免未定义 <Subject N>。"""
-    m = {g: i + 1 for i, g in enumerate(refs)}
-
-    def _named(mm):
-        g, name = int(mm.group(1)), mm.group(2)
-        return mm.group(0) if g in m else name
-
-    text = re.sub(r'<Subject (\d+)>（([^）]*)）', _named, text)
-    text = re.sub(r'<Subject (\d+)>',
-                  lambda mm: f'<Subject {m.get(int(mm.group(1)), int(mm.group(1)))}>', text)
-    text = re.sub(r'<Picture (\d+)>',
-                  lambda mm: f'<Picture {m.get(int(mm.group(1)), int(mm.group(1)))}>', text)
-    text = re.sub(r'<Subject (\d+)>（S\d+）',
-                  lambda mm: f'<Subject {mm.group(1)}>（S{mm.group(1)}）', text)
+    """★全局递增编号（用户裁定 2026-11-30，图片+音频对称）：
+    - <Subject N>/<Picture N>/（SN）保留资产图全局号 N，全片一致（图1..图21）；
+    - <audio N>：定义行写的是音色资产号（0-based，0=旁白、1=角色1…），
+      H3 的 <audio N>/<Audio N> 是 1-based，故统一 +1 转成全局音频号
+      （音色资产号+1，1..21），跨镜一致；导演包音频槽 index=G-1=音色资产号。
+    公共参数池挂全部图/音频槽；每镜执行时由导演台 director/global_refs.py
+    与 audio_global_refs.py 自动只挑本镜引用到的图<=9 / 音频<=3、
+    压缩成 H3 位置编号 <Picture 1..k> / <Audio 1..j>，故 skill 不做段内重排。
+    正文靠说话人 ID（SN）绑定音色，不写音频占位符。"""
     a, b = text.find('subject_definitions:'), text.find('\nsummary:')
     if a >= 0 and b > a:
-        block, cnt = text[a:b], [0]
+        block = text[a:b]
 
-        def _aud(_mm):
-            cnt[0] += 1
-            return f'<audio {cnt[0]}>'
+        def _aud(mm):
+            return f'<audio {int(mm.group(1)) + 1}>'
 
-        text = text[:a] + re.sub(r'<audio \d+>', _aud, block) + text[b:]
+        text = text[:a] + re.sub(r'<audio (\d+)>', _aud, block) + text[b:]
     return text
 
 
@@ -222,16 +287,56 @@ def style_name():
     return slug if slug else None
 
 
-def style_line():
-    """风格底行：写实底恒定；指定风格时把其参数转译为可执行中文追加，禁导演人名入正文。"""
+SHOT_STYLE_TYPES = ('action', 'emotion', 'dialogue', 'silent')
+# 只有真正武打/格斗才归 action；断指、取物、翻窗等单体动作不归 action。
+ACTION_WORDS = ('对打', '打斗', '格斗', '交手', '缠斗', '搏斗', '厮杀', '过招',
+                '拳脚', '兵刃', '挥剑', '拔剑', '刺出', '踢翻', '招架')
+EMOTION_WORDS = ('情绪顶点', '抉择', '回首', '动容', '落泪', '凝视良久')
+
+
+def shot_style_type(s):
+    """本镜风格档：显式 STYLE_SHOT_TYPE 优先，否则按镜头内容判定。"""
+    table = getattr(D, 'STYLE_SHOT_TYPE', None) or {}
+    t = table.get(s.get('no')) or table.get(s.get('code')) or s.get('style_type')
+    if t:
+        if t not in SHOT_STYLE_TYPES:
+            raise ValueError(f'镜 {s.get("code")} style_type={t!r} 非法，应 {SHOT_STYLE_TYPES}')
+        return t
+    text = ' '.join(str(s.get(k) or '') for k in ('tag', 'action', 'frame', 'micro'))
+    if any(w in text for w in ACTION_WORDS):
+        return 'action'
+    if s['dur'] >= 8 or any(w in text for w in EMOTION_WORDS):
+        return 'emotion'
+    if not s['line']:
+        return 'silent'
+    return 'dialogue'
+
+
+def style_override_for(s):
+    """顶层参数 + 本镜档位覆盖（None/空串=本镜删除该参数）。"""
+    ov = dict(getattr(D, 'STYLE_OVERRIDE', None) or {})
+    profiles = getattr(D, 'STYLE_SHOT_PROFILES', None) or {}
+    for k, v in (profiles.get(shot_style_type(s)) or {}).items():
+        if v is None or v == '':
+            ov.pop(k, None)
+        else:
+            ov[k] = v
+    return ov
+
+
+def style_line(s=None):
+    """风格底行：写实底恒定；按本镜镜型只注入匹配参数，禁导演人名入正文。"""
     base = (getattr(D, 'STYLE', '真实写实风格、实拍质感')
             + "。真实摄影机拍摄的实拍质感，非 CG、非渲染、非 AI 生成感。")
-    ov = getattr(D, 'STYLE_OVERRIDE', None)
-    if not ov or not getattr(D, 'DIRECTOR_STYLE', None):
+    if not getattr(D, 'DIRECTOR_STYLE', None):
         return base
+    ov = style_override_for(s if s is not None else (D.SHOTS[0] if D.SHOTS else {}))
     # 顺序固定：镜头 → 光色 → 剪辑 → 表演；ai 偏向是生成流程约束，不写进单镜正文
     parts = [f"{k}：{ov[k]}" for k in ('camera', 'light', 'edit', 'perf') if ov.get(k)]
-    return (base + "\n导演风格要求（按下列可执行参数体现，不写风格名）："
+    if not parts:
+        return base
+    typ = shot_style_type(s) if s is not None else 'default'
+    return (base + f"\n导演风格要求（镜型 {typ}，按下列可执行参数体现，不写风格名）："
             + "；".join(parts) + "。仍保持真实实拍质感；景别与运镜以本镜正文的镜头描述为准，"
             "同场景固定机位禁推拉，换场按剧情需要才用推拉且占比 ≤15%。")
 
@@ -270,9 +375,11 @@ def guide_head(s):
     if not shot_guide(s):
         return ""
     prev = D.SHOTS[s['no'] - 2]
+    here = set(ref_assets_of(s))  # 全局编号：只有本镜定义了的主体才能带 <Subject N>
     prev_roles = [c for c in prev['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
-    prev_who = ("、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in prev_roles)
-                if prev_roles else "画面中人物与景物")
+    prev_who = ("、".join(
+        f"<Subject {c}>（{D.ASSETS[c]['name']}）" if c in here else D.ASSETS[c]['name']
+        for c in prev_roles) if prev_roles else "画面中人物与景物")
     cam = perf(prev)[4]
     return (f"[Shot 1] 于 00:00.000–{tc}（共 {repro_sec} 秒）是上一段末尾的静止画面复现："
             f"{prev_who}的站位/姿态/表情/视线/朝向/构图/灯光方向/颜色/道具位置"
@@ -316,10 +423,9 @@ def h3_prompt(s):
     imgfx = getattr(D, 'IMGFX', {})
     # 先定本镜参考音频号：定义段与正文必须用同一个 N（0=旁白、无资产号的鸟单独编号）
     vd = getattr(D, 'VOICE_DESC', {})
-    bird_key = next((k for k, lab in getattr(D, 'VOICE_LABEL', {}).items()
-                     if '鸟' in lab), None)
+    free_key = free_speaker_key()
     audio_n = (s['speaker'] if s['speaker'] in vd
-               else bird_key if s['line'] and bird_key
+               else free_key if s['line'] and free_key is not None
                else next((c for c in roles_in(s) if c in vd), None))
 
     # ① subject_definitions
@@ -335,7 +441,7 @@ def h3_prompt(s):
             line += f"（来自 <Picture {n}>）。"
         defs.append(line)
     # 参考音频定义占位符必须写在最前面、与资产图定义写在一起：
-    # 有资产图的角色已随其定义行声明；无资产图的旁白/鸟单独补一行。
+    # 有资产图的角色已随其定义行声明；无资产图的旁白/发声体单独补一行。
     if audio_n is not None and not any(f"<audio {audio_n}>" in d for d in defs):
         who = getattr(D, 'VOICE_LABEL', {}).get(audio_n, "画外声音")
         voice = getattr(D, 'VOICE', {}).get(audio_n) or vd.get(audio_n, {}).get('node', '')
@@ -416,9 +522,13 @@ def h3_prompt(s):
             others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles if c != sp)
             speech += f"画面中的{others}保持闭口、不做口型动作，仅有倾听与表情反应。"
     elif s['line']:
-        speech = (f"画面中{D.BIRD_LOOK}开口，喙部随鸟语开合、严格对口型（lip-sync），声画同步；"
-                  f"{getattr(D, 'BIRD_NAME', '鸟')}以{getattr(D, 'BIRD_VOICE', '鸟鸣般清亮的声线')}"
-                  f"说：<d>[Chinese] {s['line']}</d>")
+        # 无资产号发声体：外观/声线/发声部位全部由数据提供，脚本不预设具体主体
+        look = free_speaker('LOOK', '画面中的发声体')
+        name = free_speaker('NAME', '画外发声者')
+        voice = free_speaker('VOICE', '自然声线')
+        mouth = free_speaker('MOUTH', '口部')
+        speech = (f"画面中{look}开口，{mouth}随台词逐字开合、严格对口型（lip-sync），声画同步；"
+                  f"{name}以{voice}说：<d>[Chinese] {s['line']}</d>")
         if roles:
             others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles)
             speech += f"画面中的{others}保持闭口、不做口型动作，仅有倾听与表情反应。"
@@ -430,7 +540,7 @@ def h3_prompt(s):
             lead_in = ('背景是' if D.ASSETS[n]['type'] == '场景'
                        else '前景可见' if D.ASSETS[n]['type'] == '道具' else '画面中可见')
             shot += f" {lead_in}<Subject {n}>（{D.ASSETS[n]['name']}）。"
-    style = style_line()
+    style = style_line(s)
     # 参考音频只在 ① 定义段声明一次；正文靠说话人 ID (SN) 绑定音色，不再写 <audio N>
     # ★H3 乱说话根治：说话语义只允许出现在 <d> 那一句里（说/开口/口型/lip-sync 都紧邻 <d>）。
     # 复现区、From 转场、段尾、summary、soundscape 一律零说话语义词——
@@ -458,11 +568,15 @@ def h3_prompt(s):
 
 def build_h3():
     L = [f"# 《{D.TITLE}》H3 投喂提示词原文 · 资产图参考生视频", "",
-         f"> 共 {len(D.SHOTS)} 条，每镜一条、每镜时长取该镜 dur（整数秒 4–10s，一镜一段不合并）；占位符按**本镜出现顺序**从 1 起排（<Subject 1>/<Picture 1>、2、3…，每镜重新从 1 开始），按 subject_definitions 顺序挂载该镜资产图即可生成。", "",
+         f"> 共 {len(D.SHOTS)} 条，每镜一条、每镜时长取该镜 dur（整数秒 4–10s，一镜一段不合并）；占位符用**全片统一的资产图全局号**（<Subject 11>/<Picture 11> 就是图11），不再每镜从 1 重排。导演台公共参数池挂 21 张资产图，每镜执行时自动只取该镜引用的 <=9 张并压缩成 H3 位置编号。", "",
+         f"> **参考音频同样全局编号**：`<audio N>` 的 N=音色资产号+1（旁白=1、角色1=2…，与 <Audio N> 对齐），全片一致、不再按定义行顺序重排；导演台公共参数池挂全部音频槽，每镜执行时只取该镜引用的 <=3 段压缩成 <Audio 1..j>。", "",
          "> 六段式与看板「③ 投喂提示词原文」一致：subject_definitions / summary / "
          "retention_analysis / detailed_description / overall_soundscape / non_diegetic_music；"
-         "定义行 `<Subject N>=名：描述（来自 <Picture N>）`，N=本镜槽位（非资产图全局号）；角色附音色与参考音频；参考音频按 H3 无映射模式写 `<audio N>`，按定义行顺序占音频 1/2/3 槽，只在 subject_definitions 声明（无资产图的旁白/鸟单独补行），正文靠说话人 ID (SN) 绑定音色、不再写音频占位符；正文 `<Subject N>（SN）` 与本镜槽位 N 对齐，"
+         "定义行 `<Subject N>=名：描述（来自 <Picture N>）`，N=**资产图全局号**（图1..图21，跨镜一致）；角色附音色与参考音频；参考音频按 H3 无映射模式写 `<audio N>`（**N=音色资产号+1 全局号**，跨镜一致），只在 subject_definitions 声明（无资产图的发声体单独补行），正文靠说话人 ID (SN) 绑定音色、不再写音频占位符；正文 `<Subject N>（SN）` 与全局资产号 N 对齐，"
          "台词逐字保留于 <d> 块。", "",
+         f"> **开场钩子模式**：`HOOK_MODE={hook_mode()}`（{HOOK_LABEL[hook_mode()]}）；"
+         + ("旁白镜用 `VOICE[0]` 出声不出镜。" if hook_mode() == 'narration'
+            else "全片无画外旁白、无音频0_旁白.wav，开场钩子由剧中人物/动作或正片承担。"), "",
          "> **参考音频**（见 `04_音色参考提示词.md`）仅作为声音参考：只取音色/语气，不照抄词句与节奏、不驱动口型；"
          "台词与逐字口型以 `<d>` 块为准。", ""]
     frames, sec, tc, fps, audio_sec, margin, repro_sec = _guide_cfg()
@@ -482,7 +596,8 @@ def build_h3():
         slug = style_name()
         ov = getattr(D, 'STYLE_OVERRIDE', {}) or {}
         L += [f"> **导演风格覆盖层**：`DIRECTOR_STYLE={slug}`（见 `references/director-styles.md`）。"
-              "风格名不进正文，已转译为镜头/光色/剪辑/表演参数写入每条 `detailed_description`；"
+              "风格名不进正文，参数按镜型（action 武打 / emotion 情绪顶点 / dialogue 文戏 / silent 空镜）"
+              "分别转译进对应镜的 `detailed_description`；无打戏的剧本不会写入快切连打、武戏节奏等动作档参数。"
               "真实写实底、同场景禁推拉、换场推拉 ≤15% 的硬门不受影响。", ""]
         if ov.get('ai'):
             L += [f"> **生成流程偏向**：{ov['ai']}", ""]

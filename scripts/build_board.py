@@ -4,7 +4,9 @@
 """
 import io, os, json, html, base64
 import data as D
-from build import ROOT, h3_prompt, voice_prompt, scene_of, assets_of, props_of, ref_assets_of
+from build import (ROOT, h3_prompt, voice_prompt, scene_of, assets_of, props_of,
+                   ref_assets_of, hook_mode, hook_shots, story_shots, voice_entries,
+                   HOOK_LABEL, shot_style_type)
 from director_pack import build_pack, build_pack_files, ASPECTS, MP_OPTIONS, DEFAULT_ASPECT, DEFAULT_MP
 
 PACK_JS = r'''
@@ -18,7 +20,10 @@ function resolutionFor(ar,mp){const row=ASPECTS[ar];if(!row)throw new Error('未
 function makeZip(files){
  const enc=new TextEncoder(),locals=[],central=[];let off=0;
  for(const [name,text] of Object.entries(files)){
-  const nb=enc.encode(name),db=enc.encode(text),crc=crc32(db);
+  // 二进制条目在 PACK_FILES_B64 里以 {__b64__: "..."} 传递（资产图本体）。
+  const db=(text&&typeof text==='object'&&typeof text.__b64__==='string')
+    ?b64ToBytes(text.__b64__):enc.encode(text);
+  const nb=enc.encode(name),crc=crc32(db);
   const lh=new Uint8Array(30+nb.length),lv=new DataView(lh.buffer);
   lv.setUint32(0,0x04034b50,true);lv.setUint16(4,20,true);lv.setUint16(6,0,true);lv.setUint16(8,0,true);
   lv.setUint16(10,0,true);lv.setUint16(12,0x21,true);
@@ -90,25 +95,39 @@ def build():
     for name, desc in sy['arcs']:
         syn_html.append(f'<div class="row"><b>{esc(name)}</b><span>{esc(desc)}</span></div>')
     syn_html += [f'<h2>开场钩子</h2><div class="row"><span>{esc(sy["hook"])}</span></div>',
+                 f'<div class="row"><b>开场钩子模式</b><span>HOOK_MODE={esc(hook_mode())}（{esc(HOOK_LABEL[hook_mode()])}）；画外旁白为可选项，按剧本内容选择。</span></div>',
                  '<h2>改编铁律</h2>']
     for r in sy['redlines']:
         syn_html.append(f'<div class="row"><span>{esc(r)}</span></div>')
     slug = getattr(D, 'DIRECTOR_STYLE', None)
     if slug:
         syn_html.append(f'<h2>导演风格（{esc(slug)} · 名称不进正文）</h2>')
+        syn_html.append('<div class="row"><b>注入方式</b><span>按镜型 action/emotion/dialogue/silent 分别注入匹配参数，非动作镜不写动作档参数。</span></div>')
         for k, v in (getattr(D, 'STYLE_OVERRIDE', None) or {}).items():
-            syn_html.append(f'<div class="row"><b>{esc(k)}</b><span>{esc(v)}</span></div>')
+            syn_html.append(f'<div class="row"><b>{esc(k)}（通用）</b><span>{esc(v)}</span></div>')
+        for typ, po in (getattr(D, 'STYLE_SHOT_PROFILES', None) or {}).items():
+            if not any(shot_style_type(s) == typ for s in D.SHOTS):
+                continue
+            for k, v in po.items():
+                syn_html.append(f'<div class="row"><b>{esc(typ)} / {esc(k)}</b><span>{esc(v)}</span></div>')
     synopsis_html = ''.join(syn_html)
 
-    # 01 剧本（开场钩子独立成节）
-    hooks = [x for x in D.SHOTS if x.get('tag') == '开场钩子·旁白']
-    sc = ['<h2>开场钩子（画外旁白）</h2>'] if hooks else []
+    # 01 剧本（开场钩子独立成节：旁白 / 入戏 / 无钩子）
+    hooks = hook_shots()
+    sc = ([f'<h2>开场钩子（{"画外旁白" if hook_mode() == "narration" else "剧中人物/动作"}）</h2>']
+          if hooks else [])
     for s in hooks:
+        if s['speaker'] == 0:
+            who, label = '画外旁白', '旁白'
+        elif s['speaker']:
+            who, label = D.ASSETS[s['speaker']]['name'], '台词'
+        else:
+            who, label = '动作', '动作'
         sc.append(f'<div class="row"><b>{esc(s["code"])}</b><span>{esc(s["frame"])}</span>'
-                  f'<span class="line">旁白：{esc(s["line"])}</span></div>')
+                  f'<span class="line">{esc(who)} · {esc(label)}：{esc(s["line"] or s["action"])}</span></div>')
     for ep in D.EPISODE_TITLE:
         sc.append(f'<h2>第{ep}集 · {D.EPISODE_TITLE[ep]}</h2>')
-        for s in [x for x in D.SHOTS if x['ep'] == ep and x.get('tag') != '开场钩子·旁白']:
+        for s in [x for x in story_shots() if x['ep'] == ep]:
             if s['speaker'] == 0:
                 who = '画外旁白'
             else:
@@ -134,7 +153,7 @@ def build():
 
     # 04 音色参考提示词卡片（Qwen3-TTS VoiceDesign）
     voice_cards = []
-    for n, v in D.VOICE_DESC.items():
+    for n, v in voice_entries():
         idx = len(prompts)
         t, m = f'音频{n} · {D.VOICE_LABEL[n]}', f'{v["audio"]} · {v["node"]}'
         prompts.append((t, m, voice_prompt(n)))
@@ -163,7 +182,13 @@ def build():
     pack_b64 = base64.b64encode(pack_bytes).decode('ascii')
     pack_files, _tl2, _res = build_pack_files(pack_shots, guide_frames=getattr(D, 'GUIDE_FRAMES', 5),
                                               aspect=pack_aspect, megapixels=pack_mp)
-    pack_files_b64 = base64.b64encode(json.dumps(pack_files, ensure_ascii=False).encode('utf-8')).decode('ascii')
+    # bytes（资产图）以 {__b64__: ...} 标记编码，浏览器端 makeZip 会还原成原始字节；
+    # 这样切分辨率档位重建 zip 时，公共参数里挂好的资产图不会丢。
+    _pack_json = {
+        k: ({'__b64__': base64.b64encode(v).decode('ascii')} if isinstance(v, bytes) else v)
+        for k, v in pack_files.items()
+    }
+    pack_files_b64 = base64.b64encode(json.dumps(_pack_json, ensure_ascii=False).encode('utf-8')).decode('ascii')
     aspect_opts = ''.join(f'<option value="{esc(a)}"{" selected" if a == pack_aspect else ""}>{esc(a)}</option>'
                           for a, _, _ in ASPECTS)
     mp_opts = ''.join(f'<option value="{m:g}"{" selected" if abs(m - pack_mp) < 1e-9 else ""}>{m:g} MP</option>'
@@ -214,7 +239,7 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 <header><h1>《{D.TITLE}》短剧 · 五步管线工作台</h1>
 <div class="sub">{esc(D.SOURCE)}｜资产图直接参考生视频（V8 Ref2VA）｜00 故事梗概 → 剧本 → 分镜脚本 → 资产图提示词 → 音色参考提示词 → H3 视频提示词</div>
 <div class="stats"><div class="stat">镜头 <b>{len(D.SHOTS)}</b></div><div class="stat">总时长 <b>{total:.0f}s</b></div>
-<div class="stat">资产 <b>{len(D.ASSETS)}</b></div><div class="stat">音色 <b>{len(D.VOICE_DESC)}</b></div><div class="stat">H3 提示词 <b>{len(D.SHOTS)}</b></div>{f'<div class="stat">导演风格 <b>{esc(slug)}</b></div>' if slug else ''}<label class="pkctl">画面比例 <select id="aspectSel" aria-label="导演包画面比例">{aspect_opts}</select></label><label class="pkctl">分辨率 <select id="mpSel" aria-label="导演包分辨率">{mp_opts}</select></label><button id="packBtn" class="packbtn" type="button">导出导演包</button><button id="themeBtn" class="theme" type="button">深色模式</button></div></header>
+<div class="stat">资产 <b>{len(D.ASSETS)}</b></div><div class="stat">音色 <b>{len(voice_entries())}</b></div><div class="stat">H3 提示词 <b>{len(D.SHOTS)}</b></div>{f'<div class="stat">导演风格 <b>{esc(slug)}</b></div>' if slug else ''}<label class="pkctl">画面比例 <select id="aspectSel" aria-label="导演包画面比例">{aspect_opts}</select></label><label class="pkctl">分辨率 <select id="mpSel" aria-label="导演包分辨率">{mp_opts}</select></label><button id="packBtn" class="packbtn" type="button">导出导演包</button><button id="themeBtn" class="theme" type="button">深色模式</button></div></header>
 <nav>
 <button class="on" data-t="t0">00 故事梗概</button><button data-t="t1">01 剧本</button><button data-t="t2">02 分镜脚本</button>
 <button data-t="t3">03 资产图提示词</button><button data-t="t4">04 音色参考提示词</button>
@@ -226,7 +251,7 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 <div id="t2" class="tab"><div class="note">每镜按数据里的 dur（整数秒 4–10s，一镜一段）。资产图直接作为参考图生成视频，不再经分镜图环节。</div>{board_html}</div>
 <div id="t3" class="tab"><div class="note">Qwen Image 2.1 文生图。角色=3:4 白底上下分区五视图设定板；场景=镜头视角无人空镜；道具=单张白底写实照。</div>{''.join(asset_cards)}</div>
 <div id="t4" class="tab"><div class="note">Qwen3-TTS VoiceDesign 音色描述：基础音色, 音色质感, 情感状态, 风格场景, 自定义描述.。生成的 wav 作 H3 参考音频，仅取声音、不驱动台词与口型。</div>{''.join(voice_cards)}</div>
-<div id="t5" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符按<b>本镜出现顺序</b>重排（&lt;Subject 1&gt;/&lt;Picture 1&gt;、2、3…，每镜重新从 1 开始），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.4MP = 864×480）；导入导演台后各镜提示词/时长/素材槽一次成形，只需逐镜上传资产图与音频。</div>{''.join(h3_cards)}</div>
+<div id="t5" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.4MP = 864×480）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。</div>{''.join(h3_cards)}</div>
 </main>
 <script>
 const P={payload};
