@@ -14,7 +14,7 @@ from build import (ROOT, h3_prompt, voice_prompt, ref_assets_of,
 from director_pack import (ASPECTS, MP_OPTIONS, DEFAULT_ASPECT,
                            OFFICIAL_16_9_MP_OUTPUTS, resolution_from_selector,
                            _slots_from_prompt, asset_image_map, audio_asset_map)
-from shot_merge import can_merge, is_push_camera
+from shot_merge import can_merge, is_push_camera, adjacent_unmerged_pairs
 try:
     import check_locks
 except ImportError:
@@ -160,17 +160,25 @@ def check():
         pos = [t.find(k) for k in SIX]
         if pos != sorted(pos) or -1 in pos:
             errs.append((s['code'], '六段顺序错乱'))
-        # 整数秒门（v6）：4–10s 整数，且与 DUR_BY_NO 单一真相源一致（模板可空）
+        # 整数秒门：按剧情需求 4–10s，且与 DUR_BY_NO 单一真相源一致（模板可空）
         if not isinstance(s['dur'], int) or not (4 <= s['dur'] <= 10):
             errs.append((s['code'], f'时长 {s["dur"]}s 非 4–10s 整数秒'))
         _dbn = getattr(D, 'DUR_BY_NO', {})
         if s.get('no') and s['no'] in _dbn and s['dur'] != _dbn[s['no']]:
             errs.append((s['code'], f'时长 {s["dur"]}s != DUR_BY_NO[{s["no"]}]={_dbn[s["no"]]}'))
-        # 一镜到底门：长镜(≥8s)必须标注，短镜不得误带
-        if s['dur'] >= 8 and '一镜到底' not in t:
-            errs.append((s['code'], '长镜缺「一镜到底」标注'))
-        if s['dur'] < 8 and '一镜到底' in t:
-            errs.append((s['code'], '非长镜却带「一镜到底」标注'))
+        # 一镜到底门：仅段内单 shot 的长镜(≥8s)才标「一镜到底」；段内多 shot（V8 多切镜）靠
+        # [Shot k] 切点衔接，不写也不得写「一镜到底」。
+        _nshots = len(s.get('_shots') or [s])
+        if _nshots == 1:
+            if s['dur'] >= 8 and '一镜到底' not in t:
+                errs.append((s['code'], '长镜缺「一镜到底」标注'))
+            if s['dur'] < 8 and '一镜到底' in t:
+                errs.append((s['code'], '非长镜却带「一镜到底」标注'))
+        else:
+            if f'[Shot {_nshots}]' not in t:
+                errs.append((s['code'], f'段内 {_nshots} shot 但缺 [Shot {_nshots}]'))
+            if '一镜到底' in t:
+                errs.append((s['code'], '段内多 shot 却残留「一镜到底」'))
         # 道具连续性门：props 挂载道具须在正文被提及；数据正文禁非规范英文残留
         _pkw = getattr(D, 'PROP_KEYWORDS', {})
         if not str(s.get('tag') or '').startswith('开场钩子'):
@@ -242,12 +250,30 @@ def check():
 
         # 4) 表演 / 镜头语言 / 台词 / 口型
         e, ex, ey, micro, cam = D.PERF[s['no']]
-        for k in [f'情绪为{e}', f'表情{ex}', f'眼神{ey}', f"{s['dur']} 秒内{micro}",
-                  '[Shot 1]', cam]:
+        # 纯景物空镜（无在场主体且 PERF 标「无视线」）走景物文案，豁免表情/眼神逐字对账
+        _scenery = (not (s.get('chars') or []) and '无视线' in str(ey))
+        perf_keys = ([f'情绪基调为{e}'] if _scenery else [f'情绪为{e}', f'表情{ex}', f'眼神{ey}'])
+        # 多 shot 段：每个 shot 用自己的 dur/表演，段级 "{dur}秒内{micro}" 不再逐字进 H3，
+        # 改逐 shot 对账；单 shot 段维持原逐字门。
+        _shots_h = s.get('_shots') or [s]
+        if len(_shots_h) > 1:
+            _dur_keys = [f"{sh.get('dur')} 秒内{sh.get('micro')}" for sh in _shots_h
+                         if sh.get('micro')]
+            _perf_keys = perf_keys  # 段级情绪/表情/眼神仍首 shot 对账
+        else:
+            _dur_keys = [f"{s['dur']} 秒内{micro}"]
+            _perf_keys = perf_keys
+        for k in _perf_keys + _dur_keys + ['[Shot 1]', cam]:
             if k not in t:
                 errs.append((s['code'], 'H3缺 ' + k[:20]))
         if s['line']:
-            if f"<d>[Chinese] {s['line']}</d>" not in t:
+            # 多 shot 段：台词逐 shot 进各自 <d>，段级整句拼串不再连续出现。
+            _dshots = s.get('_shots') or [s]
+            if len(_dshots) > 1:
+                for _sh in _dshots:
+                    if _sh.get('line') and f"<d>[Chinese] {_sh['line']}</d>" not in t:
+                        errs.append((s['code'], f"台词未逐字进<d>（段内原镜{_sh.get('_shot_no')}）"))
+            elif f"<d>[Chinese] {s['line']}</d>" not in t:
                 errs.append((s['code'], '台词未逐字进<d>'))
             if s['speaker'] != 0 and '严格对口型（lip-sync）' not in t:
                 errs.append((s['code'], '缺口型锁'))
@@ -290,9 +316,12 @@ def check():
         if _expect_film.strip() not in t:
             errs.append((s['code'], '导演决策层未按本镜内容注入（镜头调度/表演三拍/物理接触缺失或错配）'))
         # 要素门只查稳定结构标记；物理接触措辞随场景变化，已由上面的 film_text 逐字对账覆盖
-        for _k in ('镜头调度：', '表演三拍（', '①', '②', '③'):
+        for _k in ('镜头调度：', '①', '②', '③'):
             if _k not in t:
                 errs.append((s['code'], f'H3 缺导演阐述要素「{_k}」'))
+        # 空镜走「景物运动三拍」，人物镜走「表演三拍」；二者二选一
+        if '表演三拍（' not in t and '景物运动三拍（' not in t:
+            errs.append((s['code'], 'H3 缺导演阐述要素「表演三拍/景物运动三拍」'))
 
         # 4a) 段间引导安全模式 v6：音频 pin 已源码关闭 + 合法帧档位 + 非 <d> 区零说话语义
         frames = getattr(D, 'GUIDE_FRAMES', 0)
@@ -302,7 +331,8 @@ def check():
         audio_sec = getattr(D, 'AUDIO_GUIDE_SEC', getattr(D, 'AUDIO_GUIDE_FRAMES', 24) / fps)
         margin = getattr(D, 'SILENCE_MARGIN', 0.0)
         repro_sec = getattr(D, 'REPRO_SEC', frames / fps if frames else 0.0)
-        choices = getattr(D, 'CONTEXT_FRAME_CHOICES', (5, 22, 39, 56))
+        first_frame_mode = bool(getattr(D, 'FIRST_FRAME_MODE', frames == 1))
+        choices = getattr(D, 'CONTEXT_FRAME_CHOICES', (1, 5, 22, 39, 56))
         _guide_fn = getattr(D, 'shot_guide', None)
         guided = (_guide_fn(s) if _guide_fn else (bool(frames) and s['no'] > 1))
         if guided_any:
@@ -322,20 +352,32 @@ def check():
                 if '[video continuation + reference generation]' not in t:
                     errs.append((s['code'], '非首段缺续接前缀'))
                 sum_block = t.split('summary:')[1].split('retention_analysis:')[0]
-                if '静止画面复现区' not in sum_block:
-                    errs.append((s['code'], '段首缺静止画面复现区'))
-                if f'共 {repro_sec} 秒' not in t:
-                    errs.append((s['code'], '段首复现区缺秒数标注'))
                 detail = t.split('detailed_description:')[1].split('overall_soundscape:')[0]
-                # 官方 §5：[Shot 1] 只复现 Guide 区，新剧情须 From … without a cut 起
-                if f'From {tc}, without a cut' not in detail:
-                    errs.append((s['code'], '新剧情缺 From … without a cut 起点（与 Guide 抢时间窗）'))
+                if first_frame_mode:
+                    # v7/1 帧首帧锚定：段首声明「首帧承接上一段末帧」，无复现区、无 From 切点。
+                    if '首帧承接上一段最后一帧' not in detail:
+                        errs.append((s['code'], '引导镜缺首帧锚定承接声明'))
+                    if '静止画面复现区' in sum_block or '静止画面复现区' in detail:
+                        errs.append((s['code'], '1 帧模式不应残留静止复现区'))
+                    if f'From {tc}, without a cut' in detail:
+                        errs.append((s['code'], '1 帧模式不应残留 From 切点'))
+                    if '首帧承接上一段最后一帧' in detail:
+                        anchor = detail.split('首帧承接上一段最后一帧')[1].split('随后')[0]
+                        if '<d>' in anchor:
+                            errs.append((s['code'], '首帧锚定区出现台词 <d>'))
                 else:
-                    repro = detail.split(f'00:00.000–{tc}')[1].split(f'From {tc}, without a cut')[0]
-                    if '<d>' in repro:
-                        errs.append((s['code'], '复现区内出现台词 <d>'))
-                    if s['line'] and not re.search(r'From [\d:.]+, without a cut,[\s\S]*?<d>', detail):
-                        errs.append((s['code'], '台词未落在 From 新剧情段'))
+                    if '静止画面复现区' not in sum_block:
+                        errs.append((s['code'], '段首缺静止画面复现区'))
+                    if f'共 {repro_sec} 秒' not in t:
+                        errs.append((s['code'], '段首复现区缺秒数标注'))
+                    if f'From {tc}, without a cut' not in detail:
+                        errs.append((s['code'], '新剧情缺 From … without a cut 起点（与 Guide 抢时间窗）'))
+                    else:
+                        repro = detail.split(f'00:00.000–{tc}')[1].split(f'From {tc}, without a cut')[0]
+                        if '<d>' in repro:
+                            errs.append((s['code'], '复现区内出现台词 <d>'))
+                        if s['line'] and not re.search(r'From [\d:.]+, without a cut,[\s\S]*?<d>', detail):
+                            errs.append((s['code'], '台词未落在 From 新剧情段'))
             # ★硬门③（提示词层·本次根治）：非台词区零说话语义词。
             # H3 只认 <d> 驱动说话；summary/复现区/段尾/soundscape 出现「台词/补说/尾字/开口…」
             # 即使否定式也会激活说话意图却无 <d> 内容 → 模型自编台词 → 开头乱说。
@@ -354,7 +396,9 @@ def check():
             _scan('summary', t.split('summary:')[1].split('retention_analysis:')[0])
             _scan('soundscape', t.split('overall_soundscape:')[1].split('non_diegetic_music:')[0])
             detail = t.split('detailed_description:')[1].split('overall_soundscape:')[0]
-            if guided and f'From {tc}, without a cut' in detail:
+            if guided and first_frame_mode and '首帧承接上一段最后一帧' in detail:
+                _scan('首帧锚定区', detail.split('首帧承接上一段最后一帧')[1].split('随后')[0])
+            elif guided and f'From {tc}, without a cut' in detail:
                 _scan('复现区', detail.split(f'From {tc}, without a cut')[0])
             tail_mark = f'末 {sec} 秒画面收势定格'
             if tail_mark in detail:
@@ -389,9 +433,14 @@ def check():
         if re.search(r'<audio \d+>', body_block) or re.search(r'@音频\d+', body_block):
             errs.append((s['code'], '正文残留音频占位符（应只在定义段声明，正文靠 (SN) 绑定音色）'))
 
-        # 4c) v1.6.13 段间引导全局关闭：H3 不得残留任何引导语义
+        # 4c) 引导全局关闭：H3 不得残留引导语义；但段内多 shot 的 [Shot 2+]
+        # 用 without a cut 作同一生成段内的切镜承接（V8 写法），不算引导残留。
         if not guided_any:
-            for w in ('静止画面复现区', 'without a cut', '末 0.5 秒画面定格收势', '时间限定：'):
+            _nshots = len(s.get('_shots') or [s])
+            _banned = ('静止画面复现区', '末 0.5 秒画面定格收势', '时间限定：')
+            if _nshots == 1:
+                _banned += ('without a cut',)
+            for w in _banned:
                 if w in t:
                     errs.append((s['code'], f'引导全局关闭但 H3 残留「{w}」'))
             if getattr(D, 'shot_guide', lambda *_: False)(s):
@@ -460,6 +509,21 @@ def check():
         if can_merge(a, b):
             errs.append(('合并', f'{a["code"]}+{b["code"]} 同集/同场景/同人物/同说话人且'
                                  f'{a["dur"] + b["dur"]}s、{a["chars_line"] + b["chars_line"]}字，应合并成一镜'))
+
+    # 7b-2) 相邻同人同场景穿插门（v1.6.29，创作源头规则）：合并不掉的相邻同场景同人物段，
+    #        必须在写作阶段穿插换人/换场镜；因台词逻辑强绑定不能穿插的，须在 data.py
+    #        的 INTERLEAVE_EXEMPT = {(前code, 后code): "理由"} 登记，理由非空。
+    _exempt = getattr(D, 'INTERLEAVE_EXEMPT', {}) or {}
+    for a, b in adjacent_unmerged_pairs(D.SHOTS):
+        key = (a['code'], b['code'])
+        reason = _exempt.get(key)
+        if reason:
+            if not isinstance(reason, str) or len(reason.strip()) < 4:
+                errs.append(('穿插豁免', f'{key[0]}+{key[1]} 豁免理由过短（需说明台词逻辑绑定）'))
+            continue
+        errs.append(('穿插', f'{a["code"]}+{b["code"]} 相邻同场景同人物且合并不掉'
+                             f'（{a["dur"]}+{b["dur"]}s），须穿插换人/换场镜，'
+                             f'或在 data.py INTERLEAVE_EXEMPT 登记台词逻辑豁免理由'))
 
     # 7c) 镜头语言门：同场景禁推拉、换场推拉 ≤15%、景别覆盖 ≥4 类、frame 首段与 camera 对齐
     LEVELS = ['特写', '中远景', '远景', '中景', '中近景', '近景']

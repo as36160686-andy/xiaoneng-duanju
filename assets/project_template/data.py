@@ -66,24 +66,41 @@ HOOK_MODE = "narration"
 DIRECTOR_STYLE = None
 STYLE_OVERRIDE = None
 
-# ---------- 段间引导：全局默认关闭（用户裁定 2026-11-30，v1.6.13）----------
-# 实测段间引导仍会带来尾帧/首帧叠加与声音错乱，故默认全关：
-#   GUIDE_FRAMES=0、导演包 continuityEnabled=false、全段 continuityFromPrev=false、
-#   H3 不写复现区/时间窗/段尾定格，每镜都是干净独立镜。
-# 衔接顺滑靠前端规则保证：同场景同人物严格合并成一镜（见 shot_merge.py），
-# 同场景不推拉、换场按剧情需要才用推拉（≤15%）。
-# 如确需重新开启：GUIDE_FRAMES 取合法档位 5/22/39/56，并给需要引导的镜显式写 guide=True；
-# 导演台源码 PIN_CONTINUITY_AUDIO=False 的补丁仍是前置条件。
+# ---------- 段间引导：同人物同场景开 1 帧首帧锚定（用户裁定 2026-12-01）----------
+# 导演台新增 1 帧引导（continuityOverlapFrames=1 → is_first_frame_mode）：下一段直接取
+# 上一段最后一帧作本段首帧图（keyframe pin），画面严丝合缝、插件强制关音频 pin。
+#   同人物 + 同场景连续镜开引导（默认 GUIDE_FRAMES=1，合法档 1/5/22/39/56）；
+#   换人 / 换场 / 首镜关引导（独立镜），避免把上一个人的画面 pin 进来串画面。
+# 1 帧首帧锚定**没有**静止复现区/From 切点：本段从 00:00.000 起即新画面、首帧与上段末帧连续。
+# 旧 22 帧 motion context 模式仍可用（GUIDE_FRAMES=22）：段首复现 0.917s + From 切点 + 段尾定格 1.0s。
+# 全局档位：continuityOverlapFrames 是 timeline.output 级、段级只有连续性布尔开关，故帧数全片统一。
+# 防对话混乱四件套（缺一不可）：① 源码 PIN_CONTINUITY_AUDIO=False 关音频 pin；
+#   ② 台词限时收尾使上段结尾闭口；③ 非 <d> 区零说话语义；④ 段尾闭口定格供下段取尾帧。
+# 导演台设置：引导 ON（同人物同场景段）、上下文 1 帧、引导+重绘 0.10、保完整开。
 FPS = 24
-CONTEXT_FRAME_CHOICES = (5, 22, 39, 56)     # 导演台 snap_context_frames 合法档位
-GUIDE_FRAMES = 0
+CONTEXT_FRAME_CHOICES = (1, 5, 22, 39, 56)  # 导演台 snap_context_frames 合法档位（v7 加 1）
+GUIDE_FRAMES = 1                             # 1=首帧锚定（推荐）；22=旧 motion context 复现区
+FIRST_FRAME_MODE = GUIDE_FRAMES == 1
 AUDIO_GUIDE_FRAMES = 24                      # 导演台写死的音频引导窗口（仅留档，已不参与 pin）
 AUDIO_GUIDE_SEC = AUDIO_GUIDE_FRAMES / FPS
 AUDIO_PIN_DISABLED = True                    # 源码补丁位；False 时校验要求裁切 > 音频窗口
 SILENCE_MARGIN = 0.0
-REPRO_SEC = round(GUIDE_FRAMES / FPS, 3) if GUIDE_FRAMES else 0.0   # 0
-OVERLAP_SEC = 1.7 if GUIDE_FRAMES else 0.0   # 0
-OVERLAP_TC = f"00:{int(REPRO_SEC):02d}.{int(round((REPRO_SEC % 1) * 1000)):03d}"  # 00:00.000
+REPRO_SEC = round(GUIDE_FRAMES / FPS, 3) if GUIDE_FRAMES else 0.0   # 0.042（1 帧；首帧模式不用作复现区）
+OVERLAP_SEC = 1.0 if GUIDE_FRAMES else 0.0   # 段尾定格（供下段取闭口尾帧作首帧锚定）
+OVERLAP_TC = f"00:{int(REPRO_SEC):02d}.{int(round((REPRO_SEC % 1) * 1000)):03d}"  # 00:00.042
+
+# ---------- 相邻同人同场景穿插豁免（v1.6.29，创作源头规则的例外登记）----------
+# 相邻同场景同人物段默认要求：能并则并（≤10s/≤40字/同说话人合并成段内多 shot）、
+# 不能并则穿插换人/换场镜。仅当台词逻辑强绑定、硬插会毁逻辑时在此登记豁免：
+#   ① 破折号/省略号续句（上段以破折号/省略号收尾未完，下段接后半句）
+#   ② 同一话轮的连续问答两半（前半问/后半答被拆成两段）
+#   ③ 直接情感应答（表白/质问→下段即时反应）
+#   ④ 因果连续动作（许愿→化身）
+#   ⑤ 指代依赖（后段的「他/这话」需前段作先行词）
+# 格式：{(前段code, 后段code): "豁免理由"}，理由 ≥4 字。空表表示无豁免。
+# 注意：穿插要按完整语义单元拆（A1→B1→A2→B2），禁止把 B 整段搬到 A 后（没问先答）
+#       或把一句话从中间截断。validate.py 对「相邻同人同场景且未合并未登记」FAIL。
+INTERLEAVE_EXEMPT = {}
 
 # ---------- 导演包默认分辨率 / 画面比例（看板导出时可下拉覆盖）----------
 # PACK_ASPECT 合法值：1:1 (方形)/2:3 (竖版照片)/3:2 (横版照片)/3:4 (竖版标准)/
@@ -93,22 +110,24 @@ OVERLAP_TC = f"00:{int(REPRO_SEC):02d}.{int(round((REPRO_SEC % 1) * 1000)):03d}"
 PACK_ASPECT = '16:9 (宽屏)'
 PACK_MEGAPIXELS = 0.4
 
-# ---------- 整数秒时长（工作流只收整数秒，合并后单一分镜一段）----------
-# 每镜时长可不同（4/5/6/8/10s），按台词字数+动作铺陈+情绪顶点分配；H3 帧网格 17k+5@24fps 由导演台对齐。
-# 严格合并：同集/同场景/同人物集合/同说话人 + 合并后 ≤10s（实测 >10s 段尾会崩）+ 台词 ≤40 字 → 必须合并成一镜；
-# 单镜口型舒适上限 26 字；说话人不同绝不合并（一段两个声音会错乱）。合并由 shot_merge.merge_shots 在派生字段阶段完成。
+# ---------- 整数秒时长（4–10s 按剧情需求 · 硬上限 10s）----------
+# 原始单镜 4 或 5s：台词 ≤10字→4s、>10字→5s；动作顶点取 5s。H3 帧网格 17k+5@24fps 由导演台对齐。
+# 同集/同场景/同人物/同说话人连续镜且合计 ≤10s、台词 ≤40 字 → 合并成 8–10s 段（段内多个 [Shot k]）。
+# 相邻同人同场景「能并则并→穿插换人换场→逻辑强绑定豁免 INTERLEAVE_EXEMPT」，未合并的连续镜靠 1 帧首帧锚定引导衔接。
+# 单镜口型舒适上限 26 字、合并镜 ≤40 字；换人/换场/换说话人不合并。
 DUR = 4
 DUR_BY_NO = {}                               # {镜号: 整数秒}，空则全镜用 DUR
-GUIDE_MIN_DUR = 6
+GUIDE_MIN_DUR = 4
 def shot_guide(s):
-    """全局默认关闭：GUIDE_FRAMES=0 或本镜未显式 guide=True → False。
-    仅在显式重新开启引导时，才检查 dur 门槛与前镜同场景。"""
-    if not GUIDE_FRAMES or not s.get('guide'):
-        return False
-    if s.get('dur', DUR) < GUIDE_MIN_DUR or s.get('no', 1) <= 1:
+    """用户裁定：同人物 + 同场景连续镜开段间引导，保证衔接自然无缝。
+    2026-12-01 起默认 1 帧首帧锚定（下段取上段尾帧作首帧图、不引导音频）。
+    判定：GUIDE_FRAMES>0、非首镜、与前镜同场景且同人物集合（换人/换场关引导防串画面）。"""
+    if not GUIDE_FRAMES or s.get('no', 1) <= 1:
         return False
     _prev = next((x for x in SHOTS if x.get('no') == s.get('no') - 1), None)
-    return _prev is None or _prev.get('scene') == s.get('scene')
+    if _prev is None or _prev.get('scene') != s.get('scene'):
+        return False
+    return set(_prev.get('chars') or []) == set(s.get('chars') or [])
 
 # 道具连续性：props 挂载的道具必须在正文被提及，否则 H3 可能凭空画出。
 # 值为该道具的正文关键词任一命中即可；开场钩子蒙太奇（意象预告）豁免。

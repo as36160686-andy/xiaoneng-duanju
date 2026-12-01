@@ -69,6 +69,27 @@ DEFAULT_BEATS = ('目光先有明确落点、呼吸平稳',
                  '头部微偏、手指有一次细微动作',
                  '视线平稳收回、身体停在一次完整的姿态上')
 
+# 无角色空镜的景物运动三拍（禁身体/呼吸/视线/手指等拟人词）
+EMPTY_BEATS = (('主体静止悬置、天光在表面缓慢移动',
+                '一阵风掠过、主体沿受力方向摆出第一道弧线',
+                '风力收住、主体回摆并停在一次更小的余振上'),
+               ('轮廓先被侧光勾出、画面其余保持虚化',
+                '受风面绕轴轻转、板面向外荡开一线',
+                '受风物件停在半开的角度、余下的晃动交给寂静'),
+               ('空无一物的内部先入画、边缘竹条清晰',
+                '风从画面外掠入、吊点轻微受力下垂',
+                '吊点回弹、主体归于静穆只余细响'))
+
+
+def _empty_beats(emotion):
+    """无角色空镜：按情绪关键词选景物运动三拍，保留多样性避免反套模板门。"""
+    text = str(emotion or '')
+    if any(k in text for k in ('惊', '异', '突', '骤')):
+        return EMPTY_BEATS[1]
+    if any(k in text for k in ('静', '穆', '悬念', '空')):
+        return EMPTY_BEATS[0]
+    return EMPTY_BEATS[2]
+
 # ---------- 景别 → 焦段 ----------
 FRAMING_LENS = (('特写', '85mm'), ('近景', '85mm'), ('中近景', '50mm'),
                 ('中景', '35mm'), ('中远景', '24mm'), ('远景', '24mm'))
@@ -91,8 +112,8 @@ def _beats(emotion):
     return DEFAULT_BEATS
 
 
-def _camera_plan(s, pf, typ):
-    """摄影：焦段 / 机位高度 / 支撑方式 / 前景遮挡 / 焦点。禁推拉语义。"""
+def _camera_plan(s, pf, typ, D):
+    """摄影：焦段 / 机位高度 / 支撑方式 / 前景遮挡 / 焦点。禁推拉语义。空镜焦点落物件轮廓。"""
     cam = str(pf[4])
     lv = next((name for name, _ in FRAMING_LENS if cam.startswith(name)), None)
     lens = dict(FRAMING_LENS).get(lv, '50mm')
@@ -106,18 +127,23 @@ def _camera_plan(s, pf, typ):
         support = '肩扛跟拍、保留细微呼吸感'
     elif typ == 'emotion' or s['dur'] >= 8:
         support = '固定机位、画面无抖动'
+    elif _is_empty(s, D):
+        support = '固定机位、仅有风致造成的轻微画面变化'
     else:
         support = '固定机位、仅呼吸级微幅变化'
     parts = [f'{lens}焦段', height, support]
     m = re.search(r'前景([^，。；]+)', str(s.get('frame') or ''))
     if m:
         parts.append(f'前景{m.group(1)}虚化遮挡画面一侧')
-    focus = '焦点落在主体手部动作上' if typ == 'action' else '焦点落在主体眼部'
+    if _is_empty(s, D):
+        focus = '焦点落在画面主体上、锁定物件轮廓与边缘'
+    else:
+        focus = '焦点落在主体手部动作上' if typ == 'action' else '焦点落在主体眼部'
     parts.append(focus)
     return '、'.join(parts)
 
 
-def _light_plan(s):
+def _light_plan(s, D):
     """光影：实光源 / 来向 / 色温 / 暗部层次。用画面内真实材料，不做调色覆盖。"""
     text = str(s.get('frame') or '') + str(s.get('action') or '')
     if '烛' in text:
@@ -140,6 +166,8 @@ def _light_plan(s):
         direction = '光自画面右侧斜入'
     elif '逆光' in text:
         direction = '逆光勾出轮廓'
+    elif _is_empty(s, D):
+        direction = '侧光勾出主体轮廓、明暗落在物件材质上'
     else:
         direction = '侧光落在主体面部'
     if '冷' in text:
@@ -151,8 +179,25 @@ def _light_plan(s):
     return f'{src}为实光源、{direction}、{tone}、暗部保留细节不过曝'
 
 
+def _is_empty(s, D):
+    """纯景物空镜：无在场主体且 PERF 明确标「无视线」，表演/接触/视线走景物语义。
+    画外旁白镜的 PERF 仍写「视线…」时（历史数据），按人物表演处理，不改其文案。"""
+    if s.get('chars') or []:
+        return False
+    pf = _perf(s, D)
+    return '无视线' in str(pf[2])
+
+
 def _contact(s, D):
-    """物理接触点：动作落在真实物件上，避免人物在虚空里比划的生成感。"""
+    """物理接触点：动作落在真实物件上，避免人物在虚空里比划的生成感。
+    空镜走景物受力分支：风/重力作用在物件上，不写手指、衣袖、身体。"""
+    if _is_empty(s, D):
+        text = str(s.get('frame') or '') + str(s.get('action') or '')
+        if any(k in text for k in ('书', '页', '卷')):
+            return '动作有真实受力：风掀动薄页、纸页逐张翻起、旁边物件静置不动'
+        if '风' in text:
+            return '动作有真实受力：风持续作用在悬空主体与板面上、主体摆幅逐次收住、板面绕轴转开'
+        return '动作有真实受力：重力与惯性作用在主体上、吊挂点轻微受力、摆幅逐次收住'
     names = [D.ASSETS[n]['name'] for n in (s.get('props') or [])
              if n in D.ASSETS and D.ASSETS[n].get('type') == '道具']
     frame = str(s.get('frame') or '')
@@ -168,7 +213,7 @@ def _contact(s, D):
 def _eyeline(s, roles, D):
     names = [D.ASSETS[n]['name'] for n in roles if n in D.ASSETS]
     if not roles:
-        return '无人视线，景物本身承担注意力焦点'
+        return '注意力焦点由画面里唯一在动的物件承担'
     if len(names) >= 2:
         return f'{"与".join(names)}保持左右位置关系一致、视线朝画内对方、反打不越轴'
     if s.get('line'):
@@ -225,8 +270,16 @@ def direction(s, idx, shots, D, typ='dialogue'):
     same_scene = prev is not None and prev.get('scene') == s.get('scene')
     same_roles = prev is not None and set(prev.get('chars') or []) == set(s.get('chars') or [])
     roles = [c for c in s['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
+    empty = _is_empty(s, D)
     enter, leave = _in_out(s, pf, idx, same_scene, same_roles, D)
-    if idx == 0:
+    if empty:
+        motive = '建立镜头：先把空镜主体与空间立住、让观众看清画面里唯一在动的物件'
+        enter = ('本镜起：空镜主体一次交代清楚、给观众进入点' if idx == 0 else
+                 '本镜起：画面空间与风致受力关系一次交代清楚、让观众看清本镜唯一在动的物件')
+        leave = ('本镜末：风止后物件停在余振里、光线继续微动、留出空白'
+                 if '风' in str(s.get('action') or '') else
+                 '本镜末：画面停在那个细节上、光线与物件继续微动、留出空白')
+    elif idx == 0:
         motive = '建立镜头：先立住空间与人物关系，让观众知道这一场发生在哪里'
     elif same_scene and same_roles:
         motive = '同一场戏往内收一层：把注意力从上镜的动作收到本镜的反应上'
@@ -234,19 +287,26 @@ def direction(s, idx, shots, D, typ='dialogue'):
         motive = '同一场戏转到另一侧：交代另一方听到后的反应'
     else:
         motive = '场景切换承接叙事：用人物动作把上一场的情绪带进新空间'
-    beats = _beats(pf[0])
+    beats = s.get('_beats_override') or (_empty_beats(pf[0]) if empty else _beats(pf[0]))
+    if s.get('_motive_override'):
+        motive = s['_motive_override']
+    if s.get('_enter_override'):
+        enter = s['_enter_override']
+    if s.get('_leave_override'):
+        leave = s['_leave_override']
     tempo = ('长镜内让呼吸走完一次、三次微变化依次展开，不在中途换气点切碎'
              if s['dur'] >= 8 else
              '两次微变化落在中段、末段留出半拍静止，节奏不匀不飘')
     return dict(
         subject=_subject_of(s, D),
+        empty=empty,
         motive=motive,
         enter=enter,
         leave=leave,
         eyeline=_eyeline(s, roles, D),
         framing=str(pf[4]),
-        camera=_camera_plan(s, pf, typ),
-        light=_light_plan(s),
+        camera=_camera_plan(s, pf, typ, D),
+        light=_light_plan(s, D),
         contact=_contact(s, D),
         beats=beats,
         tempo=tempo,
@@ -256,20 +316,27 @@ def direction(s, idx, shots, D, typ='dialogue'):
 def film_text(d):
     """注入 H3 detailed_description 的紧凑导演阐述（中文、无说话语义、无推拉）。"""
     b = d['beats']
+    if d.get('empty'):
+        beats_label = f"景物运动三拍（{d['subject']}）"
+        tempo = '风来风止的两段式节奏、余振比主摆更轻，不在中途切断运动'
+    else:
+        beats_label = f"表演三拍（{d['subject']}的身体与呼吸）"
+        tempo = d['tempo']
     return (f" 镜头调度：{d['motive']}；{d['enter']}；{d['eyeline']}；"
             f"{d['camera']}；{d['light']}。 "
-            f"表演三拍（{d['subject']}的身体与呼吸）：①{b[0]}；②{b[1]}；③{b[2]}；{d['tempo']}；{d['leave']}。"
+            f"{beats_label}：①{b[0]}；②{b[1]}；③{b[2]}；{tempo}；{d['leave']}。"
             f" {d['contact']}。")
 
 
 def board_text(d):
     """注入 02 分镜脚本的逐镜导演阐述（分点、供人工复核）。"""
     b = d['beats']
+    beats_label = f"景物运动三拍（{d['subject']}）" if d.get('empty') else f"表演三拍（{d['subject']}）"
     return (f"- 镜头动机：{d['motive']}\n"
             f"- 入画 / 出画：{d['enter']}；{d['leave']}\n"
             f"- 视线与轴线：{d['eyeline']}\n"
             f"- 摄影：{d['framing']}；{d['camera']}\n"
             f"- 光影：{d['light']}\n"
             f"- 物理接触：{d['contact']}\n"
-            f"- 表演三拍（{d['subject']}）：①{b[0]} ②{b[1]} ③{b[2]}\n"
+            f"- {beats_label}：①{b[0]} ②{b[1]} ③{b[2]}\n"
             f"- 节奏：{d['tempo']}")

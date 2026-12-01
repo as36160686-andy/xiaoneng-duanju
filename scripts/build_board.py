@@ -6,7 +6,7 @@ import io, os, json, html, base64
 import data as D
 from build import (ROOT, h3_prompt, voice_prompt, scene_of, assets_of, props_of,
                    ref_assets_of, hook_mode, hook_shots, story_shots, voice_entries,
-                   HOOK_LABEL, shot_style_type)
+                   HOOK_LABEL, shot_style_type, storyboard_rows)
 from director_pack import build_pack, build_pack_files, ASPECTS, MP_OPTIONS, DEFAULT_ASPECT, DEFAULT_MP
 
 PACK_JS = r'''
@@ -137,13 +137,37 @@ def build():
             sc.append(f'<div class="row"><b>{esc(s["code"])}</b><span>{esc(s["action"])}</span>{line}</div>')
     script_html = ''.join(sc)
 
-    # 02 分镜脚本表
+    # 02 分镜脚本表（与 02_分镜脚本.md 共用 storyboard_rows 单一真相源：段时长 / shot数 / 段内 shot）
+    _rows = storyboard_rows()
     rows = []
-    for s in D.SHOTS:
-        rows.append(f'<tr><td>{esc(s["code"])}</td><td>{esc(scene_of(s))}</td><td>{esc("、".join(assets_of(s)) or "—")}</td>'
-                    f'<td>{esc(s["frame"])}</td><td>{esc(s["line"] or s["tag"])}</td></tr>')
-    board_html = ('<table><thead><tr><th>镜号</th><th>场景</th><th>在场</th><th>画面（首帧）</th><th>台词/动作</th></tr></thead><tbody>'
-                  + ''.join(rows) + '</tbody></table>')
+    for r in _rows:
+        _cells = '<br>'.join(f'<b>S{c["k"]}@{c["tc"]}</b> {esc(c["frame"])}｜{esc(c["line"])}'
+                             for c in r['cells'])
+        rows.append(f'<tr><td>{esc(r["code"])}</td><td>{r["ep"]}</td><td>{r["dur"]}s</td>'
+                    f'<td>{r["n"]}</td><td>{esc(r["sc"])}</td><td>{esc(r["ch"])}</td>'
+                    f'<td>{esc(r["pr"])}</td><td>{_cells}</td></tr>')
+    board_html = ('<table><thead><tr><th>段号</th><th>集</th><th>段时长</th><th>shot数</th>'
+                  '<th>场景</th><th>在场人物</th><th>道具</th><th>段内 shot（切点·画面·台词）</th>'
+                  '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table>')
+    # 多 shot 段明细（一条提示词 · 段内切镜），与 MD 同源
+    _multi = [r for r in _rows if r['n'] > 1]
+    if _multi:
+        _blocks = []
+        for r in _multi:
+            _lines = []
+            for c in r['cells']:
+                _who = c['speaker'] if c['speaker'] is not None else '—'
+                _lines.append(f'<div class="shot"><b>Shot {c["k"]}</b> ｜ 切点 {c["tc"]} ｜ '
+                              f'时长 {c["dur"]}s ｜ 说话人 {esc(str(_who))}<br>'
+                              f'<span>画面：{esc(c["frame_full"])}</span><br>'
+                              f'<span>动作：{esc(c["action"])}</span><br>'
+                              f'<span>台词：{esc(c["line"])}</span></div>')
+            _blocks.append(f'<details><summary>{esc(r["code"])} · 第{r["ep"]}集 · {esc(r["sc"])} · '
+                           f'{r["dur"]}s（{r["n"]} shot）</summary>{"".join(_lines)}</details>')
+        board_html += ('<h2>多 shot 段明细（一条提示词 · 段内切镜）</h2>'
+                       '<div class="note">一段一条 H3 提示词、段内多个 <code>[Shot k]</code>；'
+                       '切点为段内累计秒数，<code>without a cut</code> 表示同一生成段内连续画面。</div>'
+                       + ''.join(_blocks))
     # 逐镜导演阐述（自动推断）：镜头动机/动作接点/视线轴线/摄影/光影/表演三拍
     import film_direction as FD
     film_blocks = []
@@ -233,6 +257,10 @@ h2{{font-size:16px;margin:22px 0 10px;padding-left:10px;border-left:3px solid va
 .row b{{color:var(--accent);font-size:12px;white-space:nowrap}} .row span{{flex:1;min-width:200px}} .line{{color:var(--ink)}} .tag{{color:var(--mut);font-style:italic}}
 table{{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);font-size:12px}}
 th,td{{border:1px solid var(--line);padding:8px;text-align:left;vertical-align:top}} th{{background:var(--bg);position:sticky;top:0}}
+details{{background:var(--card);border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:8px 14px}}
+summary{{cursor:pointer;color:var(--accent);font-weight:600;font-size:13px}}
+.shot{{border-left:2px solid var(--accent);padding:6px 10px;margin:8px 0;font-size:12px;line-height:1.7}}
+.shot span{{color:var(--mut)}}
 .card{{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden}}
 .card-h{{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}}
 .ct{{font-weight:600}} .cm{{color:var(--mut);font-size:12px}}
@@ -259,7 +287,7 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 <main>
 <div id="t0" class="tab on"><div class="note">本页是全剧创作初衷锚点：分集结构、人物弧光、改编铁律与导演风格均已锁定，后续产物不得偏离。</div>{synopsis_html}</div>
 <div id="t1" class="tab">{script_html}</div>
-<div id="t2" class="tab"><div class="note">每镜按数据里的 dur（整数秒 4–10s，一镜一段）。资产图直接作为参考图生成视频，不再经分镜图环节。</div>{board_html}</div>
+<div id="t2" class="tab"><div class="note">V8 写法：<b>段（生成单元，4–10s）→ 段内多个 shot（切镜）</b>。每段一条 H3 提示词，段内 shot 按剧情切分、各自有画面/动作/台词，切点由累计秒数推导。相邻同人同场景按「能并则并 → 穿插换人 → 逻辑强绑定登记豁免」处置，避免硬切。资产图直接作为参考图生成视频，不再经分镜图环节。</div>{board_html}</div>
 <div id="t3" class="tab"><div class="note">Qwen Image 2.1 文生图。角色=3:4 白底上下分区五视图设定板；场景=镜头视角无人空镜；道具=单张白底写实照。</div>{''.join(asset_cards)}</div>
 <div id="t4" class="tab"><div class="note">Qwen3-TTS VoiceDesign 音色描述：基础音色, 音色质感, 情感状态, 风格场景, 自定义描述.。生成的 wav 作 H3 参考音频，仅取声音、不驱动台词与口型。</div>{''.join(voice_cards)}</div>
 <div id="t5" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.4MP = 864×480）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。</div>{''.join(h3_cards)}</div>
