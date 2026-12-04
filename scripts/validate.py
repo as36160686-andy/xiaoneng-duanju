@@ -179,6 +179,18 @@ def check():
                 errs.append((s['code'], f'段内 {_nshots} shot 但缺 [Shot {_nshots}]'))
             if '一镜到底' in t:
                 errs.append((s['code'], '段内多 shot 却残留「一镜到底」'))
+        # 单人镜召唤第二人门（v1.6.34）：单人镜画面区若朝向虚设对象做接触/指向/等待反应，
+        # H3 会凭空生成不存在的第二人（实测 S04 多出一张脸）。双人对戏镜（对方已挂 <Subject>）豁免。
+        _SUMMON = ('空座', '空位', '等她反应', '等他反应', '等对方', '找反应', '等追问', '静候对方')
+        for _sh in (s.get('_shots') or [s]):
+            _roles_here = [c for c in (_sh.get('chars') or []) if D.ASSETS.get(c, {}).get('type') == '角色']
+            if len(_roles_here) > 1:
+                continue  # 双人对戏：看向在场对象是合法调度
+            _field = ' '.join(str(_sh.get(k) or '') for k in ('frame', 'action', 'eyes', 'expression', 'micro'))
+            for _w in _SUMMON:
+                if _w in _field:
+                    errs.append((s['code'], f'单人镜召唤虚设对象[{_w}] → 画面多出第二人'))
+                    break
         # 道具连续性门：props 挂载道具须在正文被提及；数据正文禁非规范英文残留
         _pkw = getattr(D, 'PROP_KEYWORDS', {})
         if not str(s.get('tag') or '').startswith('开场钩子'):
@@ -275,6 +287,21 @@ def check():
                         errs.append((s['code'], f"台词未逐字进<d>（段内原镜{_sh.get('_shot_no')}）"))
             elif f"<d>[Chinese] {s['line']}</d>" not in t:
                 errs.append((s['code'], '台词未逐字进<d>'))
+            # v1.6.34 台词隔离门：时间窗/口型锁必须前置到 <d> 之前，台词后不得跟中文指令。
+            # 根因：H3 语音分支把 <d> 后紧邻的「起念/念完/话语/续说」等中文当成待念台词。
+            _n_lines = sum(1 for _sh in _dshots if _sh.get('line')) if len(_dshots) > 1 else (1 if s.get('line') else 0)
+            if _n_lines:
+                _n_tb = t.count('台词时段 ')
+                _n_quiet = t.count('其余时间画面安静')
+                if _n_tb < _n_lines:
+                    errs.append((s['code'], f'台词时间窗缺失或未前置（需{_n_lines}实{_n_tb}）→ 易自编'))
+                if _n_quiet < _n_lines:
+                    errs.append((s['code'], f'台词安静收束缺失（需{_n_lines}实{_n_quiet}）'))
+            for _m in re.finditer(r'</d>([^\n]{0,80})', t):
+                for _w in ('起念', '念完', '话语', '续说', '自编', '说话人锁定', '时间限定', '口型收住'):
+                    if _w in _m.group(1):
+                        errs.append((s['code'], f'台词后残留说话语义指令[{_w}] → 语音分支误念'))
+                        break
             if s['speaker'] != 0 and '严格对口型（lip-sync）' not in t:
                 errs.append((s['code'], '缺口型锁'))
             if s['speaker'] == 0:
@@ -308,20 +335,9 @@ def check():
             if not any(w in body for w in ACTION_WORDS):
                 errs.append((s['code'], '标 action 档但分镜正文无武打内容（应按内容判镜型）'))
 
-        # 4e) 导演决策层门（v1.6.19）：每镜须有镜头调度/视线轴线/表演三拍/物理接触，
-        # 且与 film_direction 自动推断逐字一致；不得套同一套模板（表演三拍须按情绪命中档）。
-        _idx = next((i for i, x in enumerate(D.SHOTS) if x is s), s.get('no', 1) - 1)
-        _d = FD.direction(s, _idx, D.SHOTS, D, _typ)
-        _expect_film = FD.film_text(_d)
-        if _expect_film.strip() not in t:
-            errs.append((s['code'], '导演决策层未按本镜内容注入（镜头调度/表演三拍/物理接触缺失或错配）'))
-        # 要素门只查稳定结构标记；物理接触措辞随场景变化，已由上面的 film_text 逐字对账覆盖
-        for _k in ('镜头调度：', '①', '②', '③'):
-            if _k not in t:
-                errs.append((s['code'], f'H3 缺导演阐述要素「{_k}」'))
-        # 空镜走「景物运动三拍」，人物镜走「表演三拍」；二者二选一
-        if '表演三拍（' not in t and '景物运动三拍（' not in t:
-            errs.append((s['code'], 'H3 缺导演阐述要素「表演三拍/景物运动三拍」'))
+        # 导演阐述不进 H3 正文（v1.6.32 起）：镜头调度/表演三拍/物理接触属给人看的
+        # 分镜脚本内容，由 build_board 的 board_text 承载，不塞进给 H3 的正文。
+        # 反套模板门已上移到数据层（见上方对 FD.direction() 的多样性检查），不依赖 H3 文本。
 
         # 4a) 段间引导安全模式 v6：音频 pin 已源码关闭 + 合法帧档位 + 非 <d> 区零说话语义
         frames = getattr(D, 'GUIDE_FRAMES', 0)
@@ -384,7 +400,11 @@ def check():
             # 只扫三个「非台词区」（台词段含 <d> 与紧邻的口型锁，完全不碰，避免误伤）。
             banned = ('台词', '说话', '开口', '发声', '收音', '尾字', '新起句', '补说', '续说',
                       '口型', '闭口', '喙', '嘴唇', '发声部位', '新音节', '音节', '吞咽',
-                      '混响', '无残留人声')
+                      '混响', '无残留人声',
+                      # v1.6.31 隐晦说话词：rewrite_data/film_direction 注入的文案里
+                      # 「接话/话头/抛出/把话…」虽不含「说」字，仍激活 H3 说话意图 → 非 <d> 区自编台词。
+                      '接话', '话头', '回话', '搭话', '问话', '对白', '旁白', '台辞',
+                      '把话', '撩到', '抛出名字', '话语', '话音', '话锋', '话里', '话外')
 
             def _scan(zname, zone):
                 for w in banned:
@@ -403,6 +423,27 @@ def check():
             tail_mark = f'末 {sec} 秒画面收势定格'
             if tail_mark in detail:
                 _scan('段尾', detail.split(tail_mark)[1])
+            # v1.6.31 盲区补齐：detailed_description 的画面/表演区（<d> 之前）也必须零说话语义词。
+            # 旧项目 S04 就是在 rewrite_data 的表演描述里写「等对方接话/把话头递给…」，
+            # 因不在上面四个扫描区而漏检 → Shot1 生成时自编台词。
+            # 只扫第一个 <d> 之前的正文（含风格底/画面/表演），不碰 <d> 与口型锁。
+            # 注意剔除紧邻 <d> 的合法台词引导句（「画外旁白以…说：」/「<Subject N>（SN）以…声说：」）
+            # 与无资产发声体口型锁，避免误伤。
+            if '<d>' in detail:
+                _pre = detail.split('<d>')[0]
+                _lead = re.findall(r'(?:画外旁白以[^，。；]{0,40}说：|<Subject \d+>（S\d+）以[^，。；]{0,60}说：)', _pre)
+                if _lead:
+                    _pre = _pre[:_pre.rfind(_lead[-1])]
+                if _pre.strip():
+                    # 画面区只用「隐晦说话词」子集：直白词（开口/喙/台词/说话）在此区有合法用途
+                    # （发声体口型锁、视线焦点、叙事描述），由原四区扫描继续把关。
+                    _hidden = ('接话', '话头', '回话', '搭话', '问话', '对白', '台辞',
+                               '把话', '撩到', '抛出名字', '话语', '话音', '话锋', '话里', '话外')
+                    for w in _hidden:
+                        if w in _pre:
+                            i = _pre.index(w)
+                            errs.append((s['code'], f'画面表演区含隐晦说话词[{w}] → 开头乱说：{_pre[max(0,i-12):i+12]}'))
+                            break
 
         # 4b) 参考音频：仅作声音参考，不驱动台词/口型
         vd = getattr(D, 'VOICE_DESC', {})
@@ -437,7 +478,7 @@ def check():
         # 用 without a cut 作同一生成段内的切镜承接（V8 写法），不算引导残留。
         if not guided_any:
             _nshots = len(s.get('_shots') or [s])
-            _banned = ('静止画面复现区', '末 0.5 秒画面定格收势', '时间限定：')
+            _banned = ('静止画面复现区', '末 0.5 秒画面定格收势', '时间限定：', '起念、至')
             if _nshots == 1:
                 _banned += ('without a cut',)
             for w in _banned:
@@ -497,6 +538,16 @@ def check():
     # 分镜图残留检查（不应再生成）
     if os.path.exists(os.path.join(ROOT, '04_分镜图提示词.md')):
         errs.append(('流程', '仍有 04_分镜图提示词.md（五步流程应无分镜图）'))
+
+    # 6b) 导演阐述落位门（v1.6.32）：导演阐述只进分镜脚本、不进 H3 正文。
+    #     逐镜 board_text 必须在 02_分镜脚本.md 逐字存在（给人看）；反套模板由数据层门保证。
+    _board_fp = os.path.join(ROOT, '02_分镜脚本.md')
+    if os.path.exists(_board_fp):
+        _board = io.open(_board_fp, encoding='utf-8').read()
+        for i, s in enumerate(D.SHOTS):
+            _d = FD.direction(s, i, D.SHOTS, D, shot_style_type(s))
+            if FD.board_text(_d).strip() not in _board:
+                errs.append((s['code'], '分镜脚本缺导演阐述 board_text（逐字对账）'))
 
     # 7) 时长账：单镜口型上限 26 字；合并镜（一镜到底多句）上限 40 字（用户裁定 2026-11-30 晚）
     over = [(s['code'], s['chars_line']) for s in D.SHOTS

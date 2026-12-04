@@ -393,9 +393,10 @@ def style_override_for(s):
 
 
 def style_line(s=None):
-    """风格底行：写实底恒定；按本镜镜型只注入匹配参数，禁导演人名入正文。"""
-    base = (getattr(D, 'STYLE', '真实写实风格、实拍质感')
-            + "。真实摄影机拍摄的实拍质感，非 CG、非渲染、非 AI 生成感。")
+    """风格底行：写实质感只写一次；按镜型只注入匹配的可执行参数，禁导演人名入正文。
+    书写原则见 references/h3-prompt-guide.md：风格用具体可见的视觉处理表达，
+    不堆空泛形容词、不重复、不把 skill 内部校验规则（推拉占比/图号上限等）写进投喂正文。"""
+    base = getattr(D, 'STYLE', '真实写实风格、实拍质感')
     if not getattr(D, 'DIRECTOR_STYLE', None):
         return base
     ov = style_override_for(s if s is not None else (D.SHOTS[0] if D.SHOTS else {}))
@@ -404,9 +405,8 @@ def style_line(s=None):
     if not parts:
         return base
     typ = shot_style_type(s) if s is not None else 'default'
-    return (base + f"\n导演风格要求（镜型 {typ}，按下列可执行参数体现，不写风格名）："
-            + "；".join(parts) + "。仍保持真实实拍质感；景别与运镜以本镜正文的镜头描述为准，"
-            "同场景固定机位禁推拉，换场按剧情需要才用推拉且占比 ≤15%。")
+    return (base + f"\n导演风格要求（镜型 {typ}，按下列可执行参数体现）："
+            + "；".join(parts) + "。")
 
 
 def _guide_cfg():
@@ -488,23 +488,25 @@ def guide_tail(s):
             f"（音频由本段全新生成、不续接，下段裁切 {frames/fps:.3f}s 只承接安静的定格画面）。")
 
 
-def timebox(s, roles_in):
-    """v6：引导镜台词显式时间窗——说完点=总时长-段尾定格，与定格首尾相接，
-    上段结尾闭口安静 → 下段视频 pin 不再钉到张嘴画面。句紧跟 <d> 属台词区，不触发说话语义门。
-    无台词镜/独立镜（关引导）不处理。"""
-    frames, sec, tc, fps, audio_sec, margin, repro_sec = _guide_cfg()
-    if not shot_guide(s) or not s.get('line'):
+def speech_window(s):
+    """v1.6.34：台词时段窗——只写「时段 + 安静」纯状态词，前置到 <d> 之前。
+
+    旧版 timebox 挂在 <d> 之后、且含「起念/念完/自编话语」等说话语义，
+    H3 语音分支会把整句约束当成待念台词（实测 S04 后半段整段乱念）。
+    新版不含任何说话语义词；所有有台词镜都写，方便校验器按句计数。"""
+    if not s.get('line'):
         return ""
     def _tc(x):
         x = max(0.0, float(x)); return f"00:{int(x):02d}.{int(round((x % 1) * 1000)):03d}"
-    end = s['dur'] - sec
-    if end <= repro_sec:
-        return ""
-    # 注意：此句紧跟 <d> 属台词区；但不得含「开口」等说话语义词、也不得出现完整段尾标记
-    # 「末 {sec} 秒画面收势定格」，否则校验器的段尾扫描会从这里误切并抓到说话语义。
-    start_tc = "00:00.000" if _first_frame_mode() else tc
-    return (f" 时间限定：本句自 {start_tc} 起念、至 {_tc(end)} 前念完，"
-            f"{_tc(end)} 即刻进入段末收势，与画面定格首尾相接，保持安静。")
+    start = "00:00.000"
+    end = float(s['dur'])
+    if shot_guide(s):
+        frames, sec, tc, fps, audio_sec, margin, repro_sec = _guide_cfg()
+        if end <= sec:
+            return ""
+        end -= sec
+        start = "00:00.000" if _first_frame_mode() else tc
+    return f" 台词时段 {start} 至 {_tc(end)}，其余时间画面安静。"
 
 
 def h3_prompt(s):
@@ -611,34 +613,44 @@ def h3_prompt(s):
         return r, a
 
     def _speech_of(sh, roles_here):
+        """v1.6.34：口型锁/闭口锁一律前置，<d> 之后不跟任何中文指令。
+        H3 语音分支会把 <d> 后紧邻的中文当成待念文本处理（含「念/话语/续说」尤甚），
+        故说话人、唇形、他人闭口全部写在 <d> 之前；台词落在行尾。"""
         line = sh.get('line') or ''
         spk = sh.get('speaker')
         if spk == 0:
-            return (f"画外旁白以{D.VOICE[0]}说：<d>[Chinese] {line}</d> 旁白不出镜、不做口型；"
-                    + (f"画面中的{'、'.join(f'<Subject {c}>（{D.ASSETS[c]['name']}）' for c in roles_here)}保持闭口、不做口型动作，仅有环境反应。"
-                       if roles_here else "画面中无人物开口，不做口型动作。"))
+            pre = "画外旁白不出镜、不做口型；"
+            pre += (f"画面中的{'、'.join(f'<Subject {c}>（{D.ASSETS[c]['name']}）' for c in roles_here)}保持闭口，只做环境反应；"
+                    if roles_here else "画面中无人物开口；")
+            return pre + f"旁白声音内容：<d>[Chinese] {line}</d>"
         if spk:
-            t = (f"<Subject {spk}>（S{spk}）以{D.VOICE[spk]}说：<d>[Chinese] {line}</d>"
-                 f" 说话人锁定：<Subject {spk}>（{D.ASSETS[spk]['name']}）开口，嘴唇随台词逐字开合、"
-                 f"严格对口型（lip-sync），声画同步。")
+            pre = f"<Subject {spk}>（S{spk}）开口，口型与台词逐字对应、严格对口型（lip-sync）；"
             if len(roles_here) >= 2:
                 others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles_here if c != spk)
-                t += f"画面中的{others}保持闭口、不做口型动作，仅有倾听与表情反应。"
-            return t
+                pre += f"画面中的{others}保持闭口，只做倾听与表情反应；"
+            return pre + f"以{D.VOICE[spk]}说：<d>[Chinese] {line}</d>"
         if line:
             look = free_speaker('LOOK', '画面中的发声体')
             name = free_speaker('NAME', '画外发声者')
             voice = free_speaker('VOICE', '自然声线')
             mouth = free_speaker('MOUTH', '口部')
-            t = (f"画面中{look}开口，{mouth}随台词逐字开合、严格对口型（lip-sync），声画同步；"
-                 f"{name}以{voice}说：<d>[Chinese] {line}</d>")
+            pre = f"画面中{look}的{mouth}随台词开合、严格对口型（lip-sync）；"
             if roles_here:
                 others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles_here)
-                t += f"画面中的{others}保持闭口、不做口型动作，仅有倾听与表情反应。"
-            return t
+                pre += f"画面中的{others}保持闭口，只做倾听反应；"
+            return pre + f"{name}以{voice}说：<d>[Chinese] {line}</d>"
         return "口型锁定：画面中人物保持闭口，不做说话或口型动作。"
 
-    def _shot_block(sh, k, start_sec, first):
+    def _speech_window(sh, is_last, start_sec, dur_sec):
+        """多 shot 段台词时间窗（v1.6.34）：前置到 <d> 之前，不含任何说话语义词。"""
+        if not (sh.get('line') or ''):
+            return ""
+        _end = start_sec + float(dur_sec)
+        if is_last:
+            _end -= sec
+        return f" 台词时段 {_tc(start_sec)} 至 {_tc(max(0.0, _end))}，其余时间画面安静。"
+
+    def _shot_block(sh, k, start_sec, first, is_last=False):
         refs_here = sh.get('_refs') or (ref_assets_of(sh) if hasattr(sh, 'get') else refs)
         roles_here = [c for c in (sh.get('chars') or []) if D.ASSETS.get(c, {}).get('type') == '角色']
         r, a = _reln(sh, refs)
@@ -669,9 +681,10 @@ def h3_prompt(s):
         else:
             head = f"[Shot {k}] 于 {_tc(start_sec)}, without a cut, 画面切至："
         block = head + core
-        if first:
-            _idx = next((i for i, x in enumerate(D.SHOTS) if x is s), s.get('no', 1) - 1)
-            block += " " + FD.film_text(FD.direction(s, _idx, D.SHOTS, D, shot_style_type(s)))
+        # 导演阐述不进 H3 正文：H3 是语义视频模型，镜头调度/表演三拍/物理接触是给人看的
+        # 分镜脚本内容（由 build_board 的 board_text 完整承载），塞进正文只会堆砌噪声。
+        # v1.6.34：时间窗 + 说话人锁前置到 <d> 之前；台词殿后，杜绝语音分支误念约束句。
+        block += _speech_window(sh, is_last, start_sec, _dur)
         block += " " + _speech_of(sh, roles_here)
         return block
 
@@ -679,7 +692,7 @@ def h3_prompt(s):
         _acc = 0.0
         _blocks = []
         for k, sh in enumerate(_shots, 1):
-            _blocks.append(_shot_block(sh, k, _acc, k == 1))
+            _blocks.append(_shot_block(sh, k, _acc, k == 1, k == len(_shots)))
             _acc += float(sh.get('dur') or s['dur'])
         shot = "\n".join(_blocks)
         for n in refs:
@@ -721,38 +734,15 @@ def h3_prompt(s):
                 guide_head(s) + f"From {_tc0}, without a cut, " + core)
         else:
             shot = "[Shot 1] " + core
-        _idx = next((i for i, x in enumerate(D.SHOTS) if x is s), s.get('no', 1) - 1)
-        shot += FD.film_text(FD.direction(s, _idx, D.SHOTS, D, shot_style_type(s)))
-        if s['speaker'] == 0:
-            speech = (f"画外旁白以{D.VOICE[0]}说：<d>[Chinese] {s['line']}</d> 旁白不出镜、不做口型；"
-                      + (f"画面中的{'、'.join(f'<Subject {c}>（{D.ASSETS[c]['name']}）' for c in roles)}保持闭口、不做口型动作，仅有环境反应。"
-                         if roles else "画面中无人物开口，不做口型动作。"))
-        elif s['speaker']:
-            sp = s['speaker']
-            speech = (f"<Subject {sp}>（S{sp}）以{D.VOICE[sp]}说：<d>[Chinese] {s['line']}</d>"
-                      f" 说话人锁定：<Subject {sp}>（{D.ASSETS[sp]['name']}）开口，嘴唇随台词逐字开合、"
-                      f"严格对口型（lip-sync），声画同步。")
-            if len(roles) >= 2:
-                others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles if c != sp)
-                speech += f"画面中的{others}保持闭口、不做口型动作，仅有倾听与表情反应。"
-        elif s['line']:
-            look = free_speaker('LOOK', '画面中的发声体')
-            name = free_speaker('NAME', '画外发声者')
-            voice = free_speaker('VOICE', '自然声线')
-            mouth = free_speaker('MOUTH', '口部')
-            speech = (f"画面中{look}开口，{mouth}随台词逐字开合、严格对口型（lip-sync），声画同步；"
-                      f"{name}以{voice}说：<d>[Chinese] {s['line']}</d>")
-            if roles:
-                others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles)
-                speech += f"画面中的{others}保持闭口、不做口型动作，仅有倾听与表情反应。"
-        else:
-            speech = "口型锁定：画面中人物保持闭口，不做说话或口型动作。"
+        # 导演阐述不进 H3 正文：见多 shot 分支说明，完整版在分镜脚本 board_text。
+        # v1.6.34：与多 shot 同源，约束前置、台词殿后。
         for n in refs:
-            if f"<Subject {n}>" not in shot and f"<Subject {n}>" not in speech:
+            if f"<Subject {n}>" not in shot:
                 lead_in = ('背景是' if D.ASSETS[n]['type'] == '场景'
                            else '前景可见' if D.ASSETS[n]['type'] == '道具' else '画面中可见')
                 shot += f" {lead_in}<Subject {n}>（{D.ASSETS[n]['name']}）。"
-        detailed = style_line(s) + "\n" + shot + " " + speech + timebox(s, roles) + guide_tail(s)
+        speech = speech_window(s) + " " + _speech_of(s, roles)
+        detailed = style_line(s) + "\n" + shot + " " + speech + guide_tail(s)
 
 
     sound = D.SCENE_SOUND.get(s['scene'], "环境底噪")
