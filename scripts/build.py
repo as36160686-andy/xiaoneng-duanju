@@ -393,20 +393,35 @@ def style_override_for(s):
 
 
 def style_line(s=None):
-    """风格底行：写实质感只写一次；按镜型只注入匹配的可执行参数，禁导演人名入正文。
-    书写原则见 references/h3-prompt-guide.md：风格用具体可见的视觉处理表达，
-    不堆空泛形容词、不重复、不把 skill 内部校验规则（推拉占比/图号上限等）写进投喂正文。"""
-    base = getattr(D, 'STYLE', '真实写实风格、实拍质感')
-    if not getattr(D, 'DIRECTOR_STYLE', None):
-        return base
-    ov = style_override_for(s if s is not None else (D.SHOTS[0] if D.SHOTS else {}))
-    # 顺序固定：镜头 → 光色 → 剪辑 → 表演；ai 偏向是生成流程约束，不写进单镜正文
-    parts = [f"{k}：{ov[k]}" for k in ('camera', 'light', 'edit', 'perf') if ov.get(k)]
-    if not parts:
-        return base
-    typ = shot_style_type(s) if s is not None else 'default'
-    return (base + f"\n导演风格要求（镜型 {typ}，按下列可执行参数体现）："
-            + "；".join(parts) + "。")
+    """v1.6.39：风格只留一句可执行质感；导演参数落在各 shot 机位/光色/动作里，
+    不再整段倒进正文（模板堆砌、且与具体机位冲突）。风格名不进正文。"""
+    return "真实写实、照片级质感、自然光、真实材质；不卡通、不游戏CG。"
+
+
+# v1.6.42 景别正向锁脸（用户裁定：问题出在景别；H3 把抽象「中景/近景+低头」执行成下半身）。
+# 关键：用正向陈述「头肩完整入画、面部朝镜头」融入画面，禁「不裁切/不切头」否定词
+# （否定词被 H3 语义模型执行差，反而把「裁切/半身」激活成画面指令）。
+_FACE_LOCK = "人物头肩与面部完整入画、脸正对镜头"
+_LOW_HEAD = ('低头', '垂眸', '垂下', '避开前方', '低垂', '俯身')
+
+
+def framing_of(cam, sh):
+    """把机位正向化以锁定头脸，仅对「有人物 + 非局部特写」镜生效。"""
+    roles = [c for c in (sh.get('chars') or []) if D.ASSETS.get(c, {}).get('type') == '角色']
+    if not roles:
+        return cam
+    field = ' '.join(str(sh.get(k) or '') for k in ('frame', 'eyes', 'expression', 'action'))
+    if '特写' in str(cam) and any(w in field for w in ('绣鞋', '瞳孔', '握紧', '鸟喙', '鞋尖')):
+        return cam
+    if _FACE_LOCK in cam:
+        return cam
+    if any(w in field for w in ('脸完整入画', '抬眼直视镜头')):
+        return cam
+    out = f"{_FACE_LOCK}；{cam}"
+    eyes = str(sh.get('eyes') or '')
+    if any(w in eyes for w in ('垂下', '避开前方', '低头伏案', '垂眸不语')):
+        out = f"先低头垂眸、随即抬眼看镜头，{out}"
+    return out
 
 
 def _guide_cfg():
@@ -476,16 +491,8 @@ def guide_tail(s):
         if not frames:
             return ""
         # 引导开启时的独立镜（换人/换场/首镜）：下一段不 pin 本镜，做 0.5s 普通收势即可。
-        if _scenery:
-            return " 末 0.5 秒画面定格收势：光线与物件位置稳定下来，只余环境底噪。"
-        return " 末 0.5 秒画面定格收势：姿态/表情/视线与道具位置稳定下来，只余环境底噪。"
-    if _first_frame_mode():
-        return (f" 末 {sec} 秒画面收势定格：姿态/表情/视线/道具位置/光线全部保持不变，"
-                f"只有环境底噪平稳延续，供下一段取本段最后一帧作首帧锚定"
-                f"（音频由本段全新生成、不续接，下段只承接这张安静的定格尾帧画面）。")
-    return (f" 末 {sec} 秒画面收势定格：姿态/表情/视线/道具位置/光线全部保持不变，"
-            f"只有环境底噪平稳延续，供下一段 {frames} 帧引导帧复现"
-            f"（音频由本段全新生成、不续接，下段裁切 {frames/fps:.3f}s 只承接安静的定格画面）。")
+        return " 末 0.5 秒画面定格收势。"
+    return f" 末 {sec} 秒画面收势定格，供下一段取尾帧。"
 
 
 def speech_window(s):
@@ -545,12 +552,7 @@ def h3_prompt(s):
     # ② summary
     roles = roles_in(s)
     cited = roles or [s['scene']]
-    if len(cited) == 1:
-        ctext = f"<Subject {cited[0]}>"
-    elif len(cited) == 2:
-        ctext = f"<Subject {cited[0]}> 与 <Subject {cited[1]}>"
-    else:
-        ctext = "、".join(f"<Subject {n}>" for n in cited[:-1]) + f" 与 <Subject {cited[-1]}>"
+    ctext = "、".join(f"<Subject {n}>" for n in cited)
     e, ex, ey, micro, cam = perf(s)
     _shots = getattr(D, 'SHOTS', [])
     _prev = _shots[s['no'] - 2] if s['no'] > 1 and len(_shots) >= s['no'] else None
@@ -566,18 +568,10 @@ def h3_prompt(s):
         act = s['action']
     frames, sec, tc, _, audio_sec, margin, repro_sec = _guide_cfg()
     if shot_guide(s):
-        _head_desc = ("首帧承接上一段最后一帧作锚定、随即进入本段新画面与新动作" if _first_frame_mode()
-                      else f"段首 {repro_sec} 秒为静止画面复现区，新画面与新动作自 {tc} 起")
-        _tail_desc = ("下一段取本段最后一帧作首帧图" if _first_frame_mode()
-                      else f"下段 {frames} 帧只承接安静定格画面")
-        summary = (f"[video continuation + reference generation] 视频引用 {ctext}，"
-                   f"{scene_of(s)}里的一场{e}，{s['dur']} 秒单镜、{act_label}；"
-                   f"{_head_desc}；"
-                   f"段末 {sec} 秒画面定格收势（音频由本段全新生成不续接，{_tail_desc}）。")
+        summary = (f"[video continuation + reference generation] {ctext} 于{scene_of(s)}，"
+                   f"{s['dur']} 秒，{e}；首帧承接上一段尾帧。")
     else:
-        cont = "，与上一镜同场景连续、固定机位衔接" if same_scene else ""
-        summary = (f"[reference generation] 视频引用 {ctext}，{scene_of(s)}里的一场{e}，"
-                   f"{s['dur']} 秒单镜、{act_label}{cont}。")
+        summary = f"[reference generation] {ctext} 于{scene_of(s)}，{s['dur']} 秒，{e}。"
 
     # ③ retention_analysis
     rets = [f"<Subject {n}>（出现于 [Shot 1] 至 [Shot 1]）：fully_preserved - {lock_desc(n, s)}。"
@@ -601,15 +595,26 @@ def h3_prompt(s):
         if m and any(k in m.group(1) for k in getattr(D, 'FRAMING', {})):
             r = r[m.end():]
         a = str(sh.get('action') or '')
-        for n in sorted(refs_here, key=lambda x: -len(D.ASSETS[x]['name'])):
-            nm = D.ASSETS[n]['name']
-            r = r.replace(nm, f"<Subject {n}>（{nm}）")
-            a = a.replace(nm, f"<Subject {n}>（{nm}）")
+        # 一次性正则替换：防「甲父」替成 <Subject 5>（甲父）后残留「甲」
+        # 被二次替换成 <Subject 2>（甲）→ 嵌套占位符，H3 会认错主体。
+        _names = {D.ASSETS[n]['name']: n for n in refs_here}
+        if _names:
+            _pat = re.compile('|'.join(re.escape(x) for x in sorted(_names, key=len, reverse=True)))
+            def _tag(m):
+                nm = m.group(0)
+                return f"<Subject {_names[nm]}>（{nm}）"
+            r = _pat.sub(_tag, r)
+            a = _pat.sub(_tag, a)
         if _multi:
             for _w in ('全程固定机位、', '全程固定机位，', '一镜到底、', '一镜到底',
                        '固定机位一镜到底；', '固定机位一镜到底'):
                 r = r.replace(_w, '')
             a = a.replace('一镜到底、', '')
+            # 「一镜到底」先删会留下「固定机位」残尾；机位已在 cam 写明，统一清掉
+            r = r.replace('；固定机位', '').replace('，固定机位', '')
+            a = a.replace('；固定机位', '').replace('，固定机位', '')
+        # 数据源常写「画面中只有X一人，X…」→ 标注三连；保留「只有一人」防多脸约束、去重复标注
+        r = re.sub(r'(<Subject \d+>（[^）]+）)一人，\1', '一人，', r)
         return r, a
 
     def _speech_of(sh, roles_here):
@@ -622,9 +627,9 @@ def h3_prompt(s):
             pre = "画外旁白不出镜、不做口型；"
             pre += (f"画面中的{'、'.join(f'<Subject {c}>（{D.ASSETS[c]['name']}）' for c in roles_here)}保持闭口，只做环境反应；"
                     if roles_here else "画面中无人物开口；")
-            return pre + f"旁白声音内容：<d>[Chinese] {line}</d>"
+            return pre + f"旁白：<d>[Chinese] {line}</d>"
         if spk:
-            pre = f"<Subject {spk}>（S{spk}）开口，口型与台词逐字对应、严格对口型（lip-sync）；"
+            pre = f"<Subject {spk}>（S{spk}）严格对口型（lip-sync）；"
             if len(roles_here) >= 2:
                 others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles_here if c != spk)
                 pre += f"画面中的{others}保持闭口，只做倾听与表情反应；"
@@ -664,14 +669,11 @@ def h3_prompt(s):
         _se, _ex, _ey, _mi = (sh.get('emotion'), sh.get('expression'), sh.get('eyes'), sh.get('micro'))
         if (shot_style_type(sh) == 'silent' and not (sh.get('chars') or [])
                 and '无视线' in str(_ey or '')):
-            perf = (f"景物运动：情绪基调为{_se}，画面只有景物在运动、情绪由光线与物件承载；"
-                    f"{_dur} 秒内{_mi}，运动连续不跳变、画面保持干净无人物入画。")
+            perf = f"{_dur} 秒内{_mi}，画面无人物入画。"
         else:
-            perf = (f"表演：情绪为{_se}，表情{_ex}，眼神{_ey}；{_dur} 秒内{_mi}，"
-                    f"情绪连续不跳变、不呆滞，眼神始终有焦点。")
-        cam = sh.get('camera') or s['camera']
-        fixed = "固定机位、固定景别、画面稳定；" if same_scene else ""
-        core = (f"{cam}，{fixed}画面主体 {lead}{gap}{r}。{a}。{perf}")
+            perf = (f"情绪{_se}，表情{_ex}，{_ey}；{_dur} 秒内{_mi}。")
+        cam = framing_of(sh.get('camera') or s['camera'], sh)
+        core = (f"{cam}，{lead}{gap}{r}。{a}。{perf}")
         if k == 1:
             if shot_guide(s):
                 head = guide_head(s) if _first_frame_mode() else (
@@ -679,7 +681,7 @@ def h3_prompt(s):
             else:
                 head = "[Shot 1] 于 00:00.000 起："
         else:
-            head = f"[Shot {k}] 于 {_tc(start_sec)}, without a cut, 画面切至："
+            head = f"[Shot {k}] 于 {_tc(start_sec)}, without a cut, "
         block = head + core
         # 导演阐述不进 H3 正文：H3 是语义视频模型，镜头调度/表演三拍/物理接触是给人看的
         # 分镜脚本内容（由 build_board 的 board_text 完整承载），塞进正文只会堆砌噪声。
@@ -708,27 +710,31 @@ def h3_prompt(s):
         m = re.match(r'^([^，]+)，', rel)
         if m and any(k in m.group(1) for k in getattr(D, 'FRAMING', {})):
             rel = rel[m.end():]
-        for n in sorted(refs, key=lambda x: -len(D.ASSETS[x]['name'])):
-            nm = D.ASSETS[n]['name']
-            rel = rel.replace(nm, f"<Subject {n}>（{nm}）")
-            act = act.replace(nm, f"<Subject {n}>（{nm}）")
+        # 同上：一次性替换，防包含关系名字产生嵌套占位符
+        _names = {D.ASSETS[n]['name']: n for n in refs}
+        if _names:
+            _pat = re.compile('|'.join(re.escape(x) for x in sorted(_names, key=len, reverse=True)))
+            def _tag(m):
+                nm = m.group(0)
+                return f"<Subject {_names[nm]}>（{nm}）"
+            rel = _pat.sub(_tag, rel)
+            act = _pat.sub(_tag, act)
         lead = (f"<Subject {roles[0]}>（{D.ASSETS[roles[0]]['name']}）" if roles
                 else f"<Subject {s['scene']}>（{scene_of(s)}）")
         if rel.startswith(lead):
             rel = rel[len(lead):].lstrip('，'); gap = ''
         else:
             gap = ' '
+        rel = re.sub(r'(<Subject \d+>（[^）]+）)一人，\1', '一人，', rel)
+        rel = rel.replace('；固定机位', '').replace('，固定机位', '')
+        act = act.replace('；固定机位', '').replace('，固定机位', '')
         longtake = "一镜到底、全程单一连续镜头、不切镜不剪辑；" if s['dur'] >= 8 else ""
-        fixed = "固定机位、固定景别、画面稳定；" if same_scene else ""
         if (shot_style_type(s) == 'silent' and not (s.get('chars') or [])
                 and '无视线' in str(s.get('eyes') or '')):
-            perf_line = (f"景物运动：情绪基调为{e}，画面只有景物在运动、情绪由光线与物件承载；"
-                         f"{s['dur']} 秒内{micro}，运动连续不跳变、画面保持干净无人物入画。")
+            perf_line = f"{s['dur']} 秒内{micro}，画面无人物入画。"
         else:
-            perf_line = (f"表演：情绪为{e}，表情{ex}，眼神{ey}；{s['dur']} 秒内{micro}，"
-                         f"情绪连续不跳变、不呆滞，眼神始终有焦点。")
-        core = (f"{cam}，{fixed}{longtake}画面主体 {lead}{gap}{rel}。{act_label}：{act}。"
-                f"{perf_line}")
+            perf_line = (f"情绪{e}，表情{ex}，{ey}；{s['dur']} 秒内{micro}。")
+        core = (f"{framing_of(cam, s)}，{longtake}{lead}{gap}{rel}。{act}。{perf_line}")
         if shot_guide(s):
             shot = guide_head(s) + core if _first_frame_mode() else (
                 guide_head(s) + f"From {_tc0}, without a cut, " + core)

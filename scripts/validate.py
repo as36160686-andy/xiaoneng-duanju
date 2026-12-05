@@ -191,6 +191,33 @@ def check():
                 if _w in _field:
                     errs.append((s['code'], f'单人镜召唤虚设对象[{_w}] → 画面多出第二人'))
                     break
+        # 有台词镜「俯拍+不抬头」门（v1.6.36）：俯拍机位叠加绝不抬头/头也不抬，
+        # H3 会把脸完全藏住（实测人物不露脸且台词口型无从对应）。无台词空镜、背身情绪镜豁免。
+        _NO_FACE = ('绝不抬头', '不抬头', '头也不抬', '始终低头', '低头伏案')
+        for _sh in (s.get('_shots') or [s]):
+            if not (_sh.get('line') or ''):
+                continue  # 无台词镜/空镜
+            _roles_here = [c for c in (_sh.get('chars') or []) if D.ASSETS.get(c, {}).get('type') == '角色']
+            if not _roles_here:
+                continue
+            _field = ' '.join(str(_sh.get(k) or '') for k in
+                              ('frame', 'action', 'eyes', 'expression', 'camera', 'micro'))
+            if '俯拍' in _field and any(_w in _field for _w in _NO_FACE):
+                errs.append((s['code'], '俯拍+不抬头 → 人物不露脸，改平视并抬眼'))
+        # 景别正向锁脸门（v1.6.42）：人物出镜段须有「正向锁脸」表达（头肩/脸完整入画、
+        # 面部朝镜头/抬眼直视镜头等），否则 H3 把抽象「中景/近景+低头」执行成下半身出镜。
+        # 关键：只认正向陈述；禁 v1.6.41 旧负向句（「不裁切/不切头/不裁成半身」会被
+        # H3 语义模型反向激活成画面指令）。局部特写（绣鞋/瞳孔/握手）与纯空镜豁免。
+        _seg_roles = [c for c in (s.get('chars') or []) if D.ASSETS.get(c, {}).get('type') == '角色']
+        _NEG_FRAMING = ('不裁切', '不切头', '不裁成半身', '取景保护：')
+        if any(w in t for w in _NEG_FRAMING):
+            errs.append((s['code'], '残留负向取景句 → H3 反向激活裁切，改正向「头肩完整入画」'))
+        _FACE_OK = ('头肩与面部完整入画', '脸完整入画', '抬眼直视镜头',
+                    '脸正对镜头', '面部完整', '脸完整')
+        if _seg_roles:
+            _local_closeup = ('特写' in t and any(w in t for w in ('绣鞋', '瞳孔', '握紧', '鸟喙')))
+            if not _local_closeup and not any(w in t for w in _FACE_OK):
+                errs.append((s['code'], '人物出镜段缺正向锁脸句 → 近景/低头易裁成下半身'))
         # 道具连续性门：props 挂载道具须在正文被提及；数据正文禁非规范英文残留
         _pkw = getattr(D, 'PROP_KEYWORDS', {})
         if not str(s.get('tag') or '').startswith('开场钩子'):
@@ -264,7 +291,8 @@ def check():
         e, ex, ey, micro, cam = D.PERF[s['no']]
         # 纯景物空镜（无在场主体且 PERF 标「无视线」）走景物文案，豁免表情/眼神逐字对账
         _scenery = (not (s.get('chars') or []) and '无视线' in str(ey))
-        perf_keys = ([f'情绪基调为{e}'] if _scenery else [f'情绪为{e}', f'表情{ex}', f'眼神{ey}'])
+        # v1.6.39：H3 正文改用精简四元组「情绪X，表情Y，Z；N秒内…」，景物空镜不再写情绪/表情/眼神
+        perf_keys = ([] if _scenery else [f'情绪{e}', f'表情{ex}', f'{ey}'])
         # 多 shot 段：每个 shot 用自己的 dur/表演，段级 "{dur}秒内{micro}" 不再逐字进 H3，
         # 改逐 shot 对账；单 shot 段维持原逐字门。
         _shots_h = s.get('_shots') or [s]
@@ -404,7 +432,13 @@ def check():
                       # v1.6.31 隐晦说话词：rewrite_data/film_direction 注入的文案里
                       # 「接话/话头/抛出/把话…」虽不含「说」字，仍激活 H3 说话意图 → 非 <d> 区自编台词。
                       '接话', '话头', '回话', '搭话', '问话', '对白', '旁白', '台辞',
-                      '把话', '撩到', '抛出名字', '话语', '话音', '话锋', '话里', '话外')
+                      '把话', '撩到', '抛出名字', '话语', '话音', '话锋', '话里', '话外',
+                      # v1.6.38 隐晦说话词第二批：情绪/动作标签里的「说服/说合/传话/吩咐/逼问/
+                      # 语塞/说完时/数说/低语/喃喃自语/激将的话…」同样激活 H3 说话意图（S06 乱说根因），
+                      # 这些是「情绪或动作」而非台词，必须换成纯视觉描述。
+                      '说服', '说合', '传话', '吩咐', '逼问', '问话', '答话',
+                      '语塞', '语无伦次', '低语', '自语', '喃喃', '说完时', 
+                      '的话', '笑着问', '不容分说')
 
             def _scan(zname, zone):
                 for w in banned:
@@ -430,15 +464,27 @@ def check():
             # 注意剔除紧邻 <d> 的合法台词引导句（「画外旁白以…说：」/「<Subject N>（SN）以…声说：」）
             # 与无资产发声体口型锁，避免误伤。
             if '<d>' in detail:
-                _pre = detail.split('<d>')[0]
-                _lead = re.findall(r'(?:画外旁白以[^，。；]{0,40}说：|<Subject \d+>（S\d+）以[^，。；]{0,60}说：)', _pre)
-                if _lead:
-                    _pre = _pre[:_pre.rfind(_lead[-1])]
-                if _pre.strip():
-                    # 画面区只用「隐晦说话词」子集：直白词（开口/喙/台词/说话）在此区有合法用途
-                    # （发声体口型锁、视线焦点、叙事描述），由原四区扫描继续把关。
-                    _hidden = ('接话', '话头', '回话', '搭话', '问话', '对白', '台辞',
-                               '把话', '撩到', '抛出名字', '话语', '话音', '话锋', '话里', '话外')
+                # v1.6.39 门漏洞修复：旧版只取第一个 <d> 之前的画面区，
+                # 多 shot 段 Shot 2+ 的 frame/action/emotion 完全漏检
+                # （实测「不由分说」「一字一句逼问」带病 0 错通过）。改为逐 <d> 扫每个画面区。
+                _zones = []
+                _pos = 0
+                for _m in re.finditer(r'<d>.*?</d>', detail, re.S):
+                    _zones.append(detail[_pos:_m.start()])
+                    _pos = _m.end()
+                _hidden = ('接话', '话头', '回话', '搭话', '问话', '对白', '台辞',
+                           '把话', '撩到', '抛出名字', '话语', '话音', '话锋', '话里', '话外',
+                           # v1.6.38 第二批 + v1.6.39 补「不由分说」
+                           '说服', '说合', '传话', '吩咐', '逼问',
+                           '语塞', '语无伦次', '低语', '自语', '喃喃', '说完时',
+                           '的话',
+                           '不由分说', '不容分说', '话卡在', '尖叫', '失声')
+                for _pre in _zones:
+                    _lead = re.findall(r'(?:画外旁白以[^，。；]{0,40}说：|<Subject \d+>（S\d+）以[^，。；]{0,60}说：)', _pre)
+                    if _lead:
+                        _pre = _pre[:_pre.rfind(_lead[-1])]
+                    if not _pre.strip():
+                        continue
                     for w in _hidden:
                         if w in _pre:
                             i = _pre.index(w)
@@ -615,10 +661,8 @@ def check():
                 _detail0 = t.split('detailed_description:', 1)[-1].lstrip('\n')
                 if not _detail0.startswith(style_line(_s) + '\n'):
                     errs.append((code, '缺风格参数行或未按镜型注入'))
-                for k in ('camera', 'light', 'edit', 'perf'):
-                    _po = ((getattr(D, 'STYLE_SHOT_PROFILES', None) or {}).get(shot_style_type(_s)) or {})
-                    if ov.get(k) and k not in _po and ov[k] not in t:
-                        errs.append((code, f'风格参数 {k} 未逐字注入'))
+                # v1.6.39：导演风格参数不再整段倒进 H3 正文（模板堆砌且与具体机位冲突），
+                # 只由风格底行承载；此处只校验底行一致，不再要求 ov[k] 字面出现在正文。
         # 风格名（中文或英文 slug）不得出现在单镜正文
         import importlib.util
         sp = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'select_director.py')
