@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""全量校验器 — 六产物管线（00故事梗概 + 五步，资产图直接参考生视频 V8 Ref2VA）
+"""全量校验器 — 八产物管线（00故事梗概 + 三套资产图 + 音色 + H3，资产图直接参考生视频 V8 Ref2VA）
 校验：故事梗概锚点 / 开场钩子模式（旁白 / 入戏 / 无，画外旁白可选）/ 导演风格转译 / 逐镜 txt / H3 六段式 / 图号对齐(Sx=x==N) /
       口型 / 表演镜头 / 角色五视图 / 场景镜头视角 / 道具单张 / 无分镜图残留 / 禁用字段 /
-      HTML 六标签同步。
+      HTML 八标签同步（t0..t7）。
 用法：cd _构建 && python validate.py   退出码 0 = 全部通过
 """
 import io, os, sys, re, json, base64, zipfile
@@ -10,7 +10,9 @@ import data as D
 import film_direction as FD
 from build import (ROOT, h3_prompt, voice_prompt, ref_assets_of,
                    hook_mode, hook_shots, voice_entries, HOOK_MODES,
-                   style_line, shot_style_type, ACTION_WORDS, free_speaker_key)
+                   style_line, shot_style_type, ACTION_WORDS, free_speaker_key,
+                   _SCENE_STRONG_DECOR, _SCENE_DECOR_WORDS, _DECOR_TAILS,
+                   _LIGHT_MOTION, _RELATION_ACTS, strip_scene_decor, framing_of)
 from director_pack import (ASPECTS, MP_OPTIONS, DEFAULT_ASPECT,
                            OFFICIAL_16_9_MP_OUTPUTS, resolution_from_selector,
                            _slots_from_prompt, asset_image_map, audio_asset_map)
@@ -22,9 +24,21 @@ except ImportError:
 
 SIX = ['subject_definitions:', 'summary:', 'retention_analysis:', 'detailed_description:',
        'overall_soundscape:', 'non_diegetic_music:']
-FIVEVIEW = ['3:4的白底角色设定图', '上下两个区域', '面部特写二个视图', '左侧90度',
-            '全身三视图', '正面无头部', '背面有头部', '五条绝对基准',
-            '脚底线、髋线、肩线、颈部切断面对齐下巴底、身高比例']
+FIVEVIEW = ['16:9 横屏', '5 View 资产参考图', '总共5张图片', '左区', '中区', '右区',
+            '颈部平整截断', '无头正面站姿', '无头 90°侧面站姿', '全身背面站姿', '五官10项锁定']
+# v1.6.48 用户模板：所有任务角色资产图提示词逐字套用这七句骨架（三套模型一致）。
+CHAR_TEMPLATE_LINES = [
+    '【角色 5 View 资产参考图提示词】全局图片数量锁定：总共5张图片==2张头面部特写+2张无头站姿立绘+1张全身背面站姿图立绘。',
+    '画幅：16:9 横屏，全风格通用角色 5 View 资产参考图，白底纯色干净背景，无文字、乱码符号，真人实拍级全身模型拆解。',
+    '排版结构：左、中、右分区式专业角色设定图——',
+    '左区：大比例头部、面部近景/特写（左区上是头部正面+左下区是头部90°侧脸特写，五官10项锁定）。',
+    '中区：无头站姿二联横排（无头正面站姿 + 无头 90°侧面站姿，无头==颈部平整截断，只保留颈部往下的身体，没有头部，画面裁切在颈部，颈部截面干净，完整躯干和服装，高精度服装细节）。',
+    '右区：全身背面站姿（角色完整的站立背面图，有头）。',
+    '手部空置：全身各视图中双手自然垂放于身体两侧、手指放松不持物，手中不拿任何道具、器物或书写工具；配饰只作穿戴（腕饰/腰饰/发饰），不出现在手中。',
+]
+# v1.6.53 规则（用户裁定）：人物资产提示词中人物手中不拿道具。
+# 骨架第七句逐字必带；这三类词会诱导图像模型画出「持物/握笔/拿道具」，硬禁。
+HAND_PROP_BANNED = ('手持道具', '手中拿', '手里拿', '握笔', '执笔', '握着笔', '拿着笔', '手持书卷', '手持折扇')
 
 
 def check():
@@ -32,6 +46,32 @@ def check():
     # 引导是否真的生效：只看逐镜开关，不只看 GUIDE_FRAMES 档位
     _gf = getattr(D, 'shot_guide', None)
     guided_any = any(bool(_gf(s)) for s in D.SHOTS) if _gf else False
+
+    # v1.6.55 独立规则门：不调用 D.shot_guide，按规则原文独立算一遍期望值再逐段对账。
+    # 防止「生成链与校验器共用同一函数→规则写错却一起错」的假通过。
+    def _expect_guide(idx, seq):
+        if idx <= 0 or not getattr(D, 'GUIDE_FRAMES', 0):
+            return False
+        cur, prev = seq[idx], seq[idx - 1]
+        if cur.get('scene') != prev.get('scene'):
+            return False
+        _sc = lambda x: (not (x.get('chars') or []) and '无视线' in str(x.get('eyes') or ''))
+        pc, cc = set(prev.get('chars') or []), set(cur.get('chars') or [])
+        if pc == cc:
+            return True
+        return (_sc(cur) and bool(pc)) or (_sc(prev) and bool(cc))
+    for _i, _s in enumerate(D.SHOTS):
+        _want = _expect_guide(_i, D.SHOTS)
+        _got = bool(_gf(_s)) if _gf else False
+        if _want != _got:
+            errs.append((_s['code'], f'shot_guide 违反 v1.6.55 规则：期望 {_want}，实际 {_got}'
+                          '（同场景同人物 / 人物↔空镜开，换人换场关）'))
+        # 空镜段开引导须登记 SCENERY_FOCUS（镜头移向的空镜主体），否则措辞泛化、空间锚不清。
+        if _got and (not (_s.get('chars') or []) and '无视线' in str(_s.get('eyes') or '')):
+            if _i > 0 and (D.SHOTS[_i - 1].get('chars') or []):
+                if not (getattr(D, 'SCENERY_FOCUS', {}) or {}).get(_s.get('no')):
+                    errs.append((_s['code'], '人物→空镜开引导但缺 SCENERY_FOCUS[镜号]（空镜主体锚）'))
+
     roles = {n for n, a in D.ASSETS.items() if a['type'] == '角色'}
     txt_dir = os.path.join(ROOT, '逐镜投喂')
 
@@ -75,7 +115,7 @@ def check():
         errs.append(('HOOK_MODE', str(e)))
     hooks = hook_shots()
     narr_shots = [s for s in D.SHOTS if s['speaker'] == 0]
-    _vpath = os.path.join(ROOT, '04_音色参考提示词.md')
+    _vpath = os.path.join(ROOT, '06_音色参考提示词.md')
     _vtext = io.open(_vpath, encoding='utf-8').read() if os.path.exists(_vpath) else ''
     if hm == 'narration':
         if not (2 <= len(hooks) <= 3):
@@ -94,7 +134,7 @@ def check():
             if 0 not in getattr(D, k, {}):
                 errs.append(('旁白音色', f'{k} 缺 0 号画外旁白'))
         if '## 音频0 ·' not in _vtext:
-            errs.append(('旁白音色', '04 音色缺 音频0 旁白条目'))
+            errs.append(('旁白音色', '06 音色缺 音频0 旁白条目'))
     elif hm == 'in_scene':
         if not (1 <= len(hooks) <= 3):
             errs.append(('开场钩子', f'in_scene 模式需 1–3 镜钩子，实际 {len(hooks)}'))
@@ -229,30 +269,65 @@ def check():
             _en = [w for w in re.findall(r'[A-Za-z]{3,}', str(s.get(_f,''))) if w.lower() != 'fps']
             if _en:
                 errs.append((s['code'], f'字段 {_f} 含英文残留 {sorted(set(_en))}'))
-        # 跨镜视觉连续性门（v1.6.7 通用）：若项目登记了 LOOK_PHASE 阶段覆盖，
-        # 则本镜主体定义/retention 必须与 D.imgfx_of(s,n)/D.look_of(s,n) 一致；
-        # 出现基准外观词而本镜已换阶段（如受伤后仍写旧特征）即 FAIL。
-        if hasattr(D, 'LOOK_PHASE') and D.LOOK_PHASE and hasattr(D, 'look_of'):
-            _defs = t.split('subject_definitions:')[1].split('summary:')[0] if 'subject_definitions:' in t else ''
-            _ret = t.split('retention_analysis:')[1].split('detailed_description:')[0] if 'retention_analysis:' in t else ''
-            _roles = [c for c in s['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
-            _refs_here = ref_assets_of(s)
-            _loc = {g: g for g in _refs_here}  # 全局编号：定义号即资产号
-            for _n in _roles:
-                if _n not in D.LOOK_PHASE or _n not in _loc:
-                    continue
-                _want_img = D.imgfx_of(s, _n)
-                _want_look = D.look_of(s, _n)
-                _sub = next((ln for ln in _defs.splitlines() if ln.startswith(f'<Subject {_loc[_n]}>')), '')
-                _rl = next((ln for ln in _ret.splitlines() if f'<Subject {_loc[_n]}>' in ln), '')
-                # 基准专属词 = 基准里出现、本镜阶段覆盖里没有的短语（按顿号/逗号切）
-                _base_seg = set(x for x in re.split(r'[、，]', D.IMGFX.get(_n, '')) if len(x) >= 3)
-                _want_seg = set(x for x in re.split(r'[、，]', _want_img) if len(x) >= 3)
-                _stale = [x for x in _base_seg - _want_seg if x in _sub]
-                if _stale:
-                    errs.append((s['code'], f'角色{_n}主体定义残留过期外观 {_stale[:2]}（阶段未同步）'))
-                if _want_look not in _rl and _want_look.replace('身穿', '') not in _rl:
-                    errs.append((s['code'], f'角色{_n} retention 未用本阶段外观锚'))
+        # 资产图零复述门（v1.6.43）+ 声音零描述门（v1.6.44，用户裁定）：
+        # 外观全由 <Picture N> 承载、声音全由 <audio N> 参考音频承载，提示词只写「引用哪张图/
+        # 哪段音频」，不复述外观、不写音色文字。定义行只允许「名（来自 <Picture N>）+ 参考音频」，
+        # retention 只允许泛指「参考图外观全程保留」。凡复述外观、列具体标志物、写「音色：…」
+        # 或正文写「以…声说」音色描述即 FAIL。
+        # 撤销 v1.6.7 的 LOOK_PHASE 文字锚门：其前提（提示词写外观）已不成立，
+        # 跨镜外观一致性现在完全靠阶段对应的参考图，不靠文字。
+        _defs = t.split('subject_definitions:')[1].split('summary:')[0] if 'subject_definitions:' in t else ''
+        _ret = t.split('retention_analysis:')[1].split('detailed_description:')[0] if 'retention_analysis:' in t else ''
+        # 新格式：<Subject N>=名（来自 <Picture N>）。旧格式在「名」与「（来自」之间有
+        # 「：外观描述」。精确判定：名之后的第一个字符必须是「（」，不得是「：」+长描述。
+        for _ln in _defs.splitlines():
+            _ln = _ln.strip()
+            if not _ln.startswith('<Subject '):
+                continue
+            _head = _ln.split('=', 1)[-1]  # 名（来自 <Picture N>）。参考音频 <audio N>…
+            # 允许「名」后直接「（来自」；若出现「名：…（来自」即旧格式外观复述
+            if re.match(r'^[^（：]+：', _head):
+                errs.append((s['code'], '定义行复述资产图外观 → 只写「名（来自 <Picture N>）」+参考音频'))
+        for _ln in _ret.splitlines():
+            if 'fully_preserved' in _ln and '参考图外观全程保留' not in _ln:
+                errs.append((s['code'], 'retention 列了具体标志物 → 改为泛指「参考图外观全程保留」'))
+        # 声音零描述门（v1.6.44）：提示词里不写音色文字，声音靠 <audio N> 参考音频调用。
+        # 定义行「音色：…」、正文「以…声说/以{D.VOICE}说」、任何声线文字复述均 FAIL。
+        if '音色：' in t or '音色:' in t:
+            errs.append((s['code'], '提示词残留「音色：…」文字 → 只保留「参考音频 <audio N>」'))
+        if re.search(r'以[^，。；]{1,40}(?:声|音色|嗓音|声音)[^，。；]{0,20}说[：:]', t):
+            errs.append((s['code'], '正文残留「以…声说」音色文字 → 声音靠 <audio N> 调用'))
+        # 数据层声线描述串（D.VOICE[n]）若原样出现在提示词即 FAIL（更严，防换皮写法）
+        for _n, _voice in (getattr(D, 'VOICE', {}) or {}).items():
+            if _voice and len(str(_voice)) >= 4 and str(_voice) in t:
+                errs.append((s['code'], f'提示词复述声线文字（VOICE[{_n}]）→ 只保留参考音频调用'))
+                break
+        # 场景陈设零复述门（v1.6.45，用户裁定）：参考生视频时场景图已承载静态陈设与常驻光线，
+        # 正文只写空间关系/动作/动态光变。扫描 detailed_description 正文短句，
+        # 纯静态陈设短句（含陈设词、无动作/空间关系/动态光变信号）即 FAIL。
+        # 兜底句「背景是/前景可见<Subject N>」是空间关系、且含 <Subject> 标签，不在此列。
+        _detail = t.split('detailed_description:')[1].split('overall_soundscape:')[0] \
+            if 'detailed_description:' in t else ''
+        for _seg in re.split(r'[，；。\n]', _detail):
+            _sg = _seg.strip()
+            if not _sg or '<Subject' in _sg or '<d>' in _sg or '[' in _sg:
+                continue
+            if any(w in _sg for w in _LIGHT_MOTION):
+                continue
+            # 强静态光线词（动态变化已豁免）→ 陈设复述
+            if any(w in _sg for w in _SCENE_STRONG_DECOR):
+                errs.append((s['code'], f'正文残留静态光线陈设「{_sg[:24]}」→ 参考图承载，不文字复述'))
+                continue
+            if any(w in _sg for w in _RELATION_ACTS):
+                continue
+            # 弱陈设（背景/作底/墙面/屏风等）：去陈设词后残差 ≤4 字即纯陈设。
+            _residue = _sg
+            for _w in sorted(_SCENE_DECOR_WORDS + _DECOR_TAILS, key=len, reverse=True):
+                _residue = _residue.replace(_w, '')
+            _is_decor = (_sg.endswith(_DECOR_TAILS)
+                         or any(w in _sg for w in _SCENE_DECOR_WORDS))
+            if _is_decor and len(_residue.strip()) <= 4:
+                errs.append((s['code'], f'正文残留静态场景陈设「{_sg[:24]}」→ 参考图承载，只写空间关系/动作'))
         # 无 I2VA / 旧协议残留（<Picture N> 是新格式合法 token，不能整串禁）
         for k in ['For the target video', 'integrated_multimodal_description:',
                   '严格按照 <Picture 1>', 'duration_seconds:', 'Reference assets (<=9):', '=@']:
@@ -273,8 +348,9 @@ def check():
         for n, line in zip(slots, defs_block.strip().split('\n')):
             if f'（来自 <Picture {n}>）' not in line:
                 errs.append((s['code'], f'定义缺 <Picture {n}>（须为全局资产号）'))
-            if D.ASSETS[n]['type'] == '角色' and '音色：' not in line:
-                errs.append((s['code'], f'角色定义缺音色 {n}'))
+            # <audio N> 是全局号 = 音色资产号+1 = 角色资产号+1（renumber_h3 统一 +1）
+            if D.ASSETS[n]['type'] == '角色' and f'参考音频 <audio {n + 1}>' not in line:
+                errs.append((s['code'], f'角色定义缺参考音频调用 <audio {n + 1}>（音色不写文字，靠参考音频）'))
         ret_block = t.split('retention_analysis:')[1].split('detailed_description:')[0]
         rets = re.findall(r'<Subject (\d+)>（出现于', ret_block)
         if [int(x) for x in rets] != slots:
@@ -303,7 +379,10 @@ def check():
         else:
             _dur_keys = [f"{s['dur']} 秒内{micro}"]
             _perf_keys = perf_keys
-        for k in _perf_keys + _dur_keys + ['[Shot 1]', cam]:
+        # v1.6.49：build.py 写正文时机位经 framing_of（正向锁脸）+ strip_scene_decor 规范化，
+        # 段级 PERF cam 是原文（顿号分隔），逐字比对必然 FAIL。按同一规范化后再对账。
+        _cam_norm = strip_scene_decor(framing_of(cam, s))
+        for k in _perf_keys + _dur_keys + ['[Shot 1]', _cam_norm]:
             if k not in t:
                 errs.append((s['code'], 'H3缺 ' + k[:20]))
         if s['line']:
@@ -461,8 +540,8 @@ def check():
             # 旧项目 S04 就是在 rewrite_data 的表演描述里写「等对方接话/把话头递给…」，
             # 因不在上面四个扫描区而漏检 → Shot1 生成时自编台词。
             # 只扫第一个 <d> 之前的正文（含风格底/画面/表演），不碰 <d> 与口型锁。
-            # 注意剔除紧邻 <d> 的合法台词引导句（「画外旁白以…说：」/「<Subject N>（SN）以…声说：」）
-            # 与无资产发声体口型锁，避免误伤。
+            # 注意剔除紧邻 <d> 的合法台词引导句（旧格式「画外旁白以…说：」/「<Subject N>（SN）以…声说：」，
+            # v1.6.44 起正文不再写「以…声说」音色，正则保留仅为兼容旧项目）与无资产发声体口型锁，避免误伤。
             if '<d>' in detail:
                 # v1.6.39 门漏洞修复：旧版只取第一个 <d> 之前的画面区，
                 # 多 shot 段 Shot 2+ 的 frame/action/emotion 完全漏检
@@ -524,42 +603,84 @@ def check():
         # 用 without a cut 作同一生成段内的切镜承接（V8 写法），不算引导残留。
         if not guided_any:
             _nshots = len(s.get('_shots') or [s])
-            _banned = ('静止画面复现区', '末 0.5 秒画面定格收势', '时间限定：', '起念、至')
+            _frames = getattr(D, 'GUIDE_FRAMES', 0)
+            _banned = ['静止画面复现区', '时间限定：', '起念、至']
+            # v1.6.50：GUIDE_FRAMES=1 但本片无同人同场景相邻段对时，独立镜仍走
+            # build.guide_tail 的 0.5s 普通收势（SKILL 6d 明文），不得当引导残留误禁。
+            if not _frames:
+                _banned.append('末 0.5 秒画面定格收势')
             if _nshots == 1:
-                _banned += ('without a cut',)
+                _banned.append('without a cut')
             for w in _banned:
                 if w in t:
-                    errs.append((s['code'], f'引导全局关闭但 H3 残留「{w}」'))
+                    errs.append((s['code'], f'引导未生效但 H3 残留「{w}」'))
             if getattr(D, 'shot_guide', lambda *_: False)(s):
-                errs.append((s['code'], 'GUIDE_FRAMES=0 但本镜 shot_guide 仍为真'))
+                errs.append((s['code'], 'shot_guide 为真但全片无引导镜（判定不一致）'))
 
-    # 5) 资产图：角色五视图 / 场景镜头视角 / 道具单张
+    # 5) 资产图：三套模型规范（Moss/H3Image/Qwen）共享同一份 OBS_* 事实，
+    #    每套都要过角色五视图 / 场景镜头视角 / 道具单张 / 零文字末行硬门（v1.6.46）。
+    ASSET_SETS_FOR_CHECK = (
+        ('Moss', getattr(D, 'ASSET_PROMPT_MOSS', None) or D.ASSET_PROMPT),
+        ('H3Image', getattr(D, 'ASSET_PROMPT_H3IMAGE', None) or D.ASSET_PROMPT),
+        ('Qwen', getattr(D, 'ASSET_PROMPT_QWEN', None) or D.ASSET_PROMPT),
+    )
+    # v1.6.51 规则（用户裁定）：人物资产提示词必须带性别 + 国籍。
+    # OBS_CHAR[n].gender / nationality 为必填字段，三套资产图首句逐字带出。
     for n, a in D.ASSETS.items():
-        p = D.ASSET_PROMPT.get(n, '')
-        if a['type'] == '角色':
-            for k in FIVEVIEW:
-                if k not in p:
-                    errs.append((f'图{n}', f'角色五视图缺 {k}'))
-            if '背面背面' in p:
-                errs.append((f'图{n}', '背面重复'))
-            if re.search(r'\d+岁', p):
-                errs.append((f'图{n}', '残留数字年龄'))
-        elif a['type'] == '场景':
-            for k in ('平视机位', '无人空镜', '真实纵深'):
-                if k not in p:
-                    errs.append((f'图{n}', f'场景缺镜头视角锚 {k}'))
-            if '等轴测' in p or '四十五度' in p:
-                errs.append((f'图{n}', '场景残留等轴测'))
-        elif a['type'] == '道具':
-            for k in ('单张完整画面', '无分格', '无手无人展示'):
-                if k not in p:
-                    errs.append((f'图{n}', f'道具缺单张锚 {k}'))
-            if '四格' in p:
-                errs.append((f'图{n}', '道具残留多格'))
-        if '画面上不应出现任何文字、水印或乱码符号' not in p:
-            errs.append((f'图{n}', '缺零文字末行'))
+        if a['type'] != '角色':
+            continue
+        _d = (getattr(D, 'OBS_CHAR', {}) or {}).get(n, {})
+        if not _d.get('gender') or not _d.get('nationality'):
+            errs.append((f'图{n}', '角色缺 gender/nationality 字段（v1.6.51 规则必填）'))
+        # v1.6.54 规则（用户裁定）：角色必须填写发型 hair + 发饰 hair_acc。
+        if not _d.get('hair') or not _d.get('hair_acc'):
+            errs.append((f'图{n}', '角色缺 hair/hair_acc 字段（v1.6.54 规则必填）'))
+    for label, pmap in ASSET_SETS_FOR_CHECK:
+        for n, a in D.ASSETS.items():
+            p = pmap.get(n, '')
+            if a['type'] == '角色':
+                for k in FIVEVIEW:
+                    if k not in p:
+                        errs.append((f'图{n}/{label}', f'角色五视图缺 {k}'))
+                # v1.6.48 用户模板硬门：七句骨架逐字出现在三套模型的每张角色图里。
+                for _line in CHAR_TEMPLATE_LINES:
+                    if _line not in p:
+                        errs.append((f'图{n}/{label}', '角色图缺用户模板句：' + _line[:18]))
+                # v1.6.53 规则（用户裁定）：人物手中不拿道具——禁手持道具诱导词。
+                for _w in HAND_PROP_BANNED:
+                    if _w in p:
+                        errs.append((f'图{n}/{label}', f'角色资产图残留手持道具诱导词「{_w}」（v1.6.53 规则）'))
+                if '背面背面' in p:
+                    errs.append((f'图{n}/{label}', '背面重复'))
+                if re.search(r'\d+岁', p):
+                    errs.append((f'图{n}/{label}', '残留数字年龄'))
+                # v1.6.51：性别 + 国籍逐字出现在三套角色资产图里（_char_prompt_core 首句注入）。
+                _d = (getattr(D, 'OBS_CHAR', {}) or {}).get(n, {})
+                for _field, _name in (('gender', '性别'), ('nationality', '国籍')):
+                    _v = _d.get(_field)
+                    if _v and _v not in p:
+                        errs.append((f'图{n}/{label}', f'角色资产图缺{_name}描述「{_v}」'))
+                # v1.6.54：发型 + 发饰逐字出现在三套角色资产图左区头部特写（_char_prompt_core 注入）。
+                for _field, _name in (('hair', '发型'), ('hair_acc', '发饰')):
+                    _v = _d.get(_field)
+                    if _v and _v not in p:
+                        errs.append((f'图{n}/{label}', f'角色资产图缺{_name}描述「{_v}」'))
+            elif a['type'] == '场景':
+                for k in ('平视机位', '无人空镜', '真实纵深'):
+                    if k not in p:
+                        errs.append((f'图{n}/{label}', f'场景缺镜头视角锚 {k}'))
+                if '等轴测' in p or '四十五度' in p:
+                    errs.append((f'图{n}/{label}', '场景残留等轴测'))
+            elif a['type'] == '道具':
+                for k in ('单张完整画面', '无分格', '无手无人展示'):
+                    if k not in p:
+                        errs.append((f'图{n}/{label}', f'道具缺单张锚 {k}'))
+                if '四格' in p:
+                    errs.append((f'图{n}/{label}', '道具残留多格'))
+            if '画面上不应出现任何文字、水印或乱码符号' not in p:
+                errs.append((f'图{n}/{label}', '缺零文字末行'))
 
-    # 5b) 04 音色参考提示词：Qwen3-TTS 节点拼接顺序 + wav 文件名
+    # 5b) 06 音色参考提示词：Qwen3-TTS 节点拼接顺序 + wav 文件名
     for n, v in getattr(D, 'VOICE_DESC', {}).items():
         p = voice_prompt(n)
         want = ", ".join([v['base'], v['timbre'], v['emotion'], v['style'], v['custom']]) + '.'
@@ -569,8 +690,9 @@ def check():
             errs.append((f'音频{n}', '参考音频文件名非 wav'))
 
     # 6) 禁用字段全局扫描（无分镜图文件）
-    files = ['00_故事梗概.md', '01_剧本.md', '02_分镜脚本.md', '03_资产图提示词.md',
-             '04_音色参考提示词.md', '05_H3视频提示词.md', '00_新管线工作台.html']
+    files = ['00_故事梗概.md', '01_剧本.md', '02_分镜脚本.md',
+             '03_资产图提示词_MOSS-Image.md', '04_资产图提示词_H3Image.md', '05_资产图提示词_QwenImage21.md',
+             '06_音色参考提示词.md', '07_H3视频提示词.md', '00_新管线工作台.html']
     files += ['逐镜投喂/' + f for f in os.listdir(txt_dir)] if os.path.isdir(txt_dir) else []
     for name in files:
         fp = os.path.join(ROOT, name)
@@ -689,10 +811,14 @@ def check():
             errs.append(('HTML', '找不到 const P'))
         else:
             p = json.loads(m.group(1))
-            h3 = [x for x in p if '05 H3投喂原文' in x['t']]
-            for tag in ('t0', 't1', 't2', 't3', 't4', 't5'):
+            h3 = [x for x in p if '07 H3 投喂原文' in x['t']]
+            for tag in ('t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7'):
                 if f'data-t="{tag}"' not in h:
                     errs.append(('HTML', f'缺标签 {tag}'))
+            # 三套资产图卡片必须都在看板 P 数组里（v1.6.46）
+            for key in ('MOSS-Image', 'H3 Image', 'Qwen Image 2.1'):
+                if key not in h:
+                    errs.append(('HTML', f'缺资产图规范标签 {key}'))
             unsync = [x['t'] for x in h3
                       if x['p'] != tbl.get(x['t'].split(' · ')[0], '').rstrip('\n')]
             if unsync:

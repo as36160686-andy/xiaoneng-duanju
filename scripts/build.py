@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""通用六产物生成器 — 读项目 _构建/data.py，产出：
-00故事梗概 / 01剧本 / 02分镜脚本 / 03资产图提示词 / 04音色参考提示词 / 05_H3视频提示词 + 逐镜投喂/*.txt
+"""通用八产物生成器 — 读项目 _构建/data.py，产出：
+00故事梗概 / 01剧本 / 02分镜脚本 / 03 Moss资产图 / 04 H3Image资产图 / 05 Qwen资产图 / 06音色参考提示词 / 07_H3视频提示词 + 逐镜投喂/*.txt
 流程：故事梗概（创作初衷锚点）→ 剧本（开场钩子模式可选：旁白/入戏/无）→ 分镜脚本 → 资产图提示词 → 音色参考提示词 → H3视频提示词（V8 Ref2VA 资产参考生视频）。
 
 用法：把本文件与 assets/project_template/ 三个数据文件一起放到项目 _构建/，
@@ -83,6 +83,60 @@ def scene_of(s):
     return D.ASSETS[s['scene']]['name']
 
 
+# ---------- 场景陈设零复述（v1.6.45，用户裁定）----------
+# 依据 Seedance/即梦/LibTV 官方参考生视频写法：参考图已承载的静态陈设/常驻光线，
+# 正文不再复述——「图里已有的东西不用再描述，写多了反而容易跑偏」。
+# 视频正文只写「怎么动」：空间关系、人物动作、道具位置、动态光线变化。
+# 判据按短句（，；、 切分）逐段判定，只剥离纯静态陈设/光线短句，不误伤空间关系。
+_SCENE_STRONG_DECOR = ('天光', '冷光', '暖光', '侧光', '点光', '烛光', '烛火',
+                       '油灯', '宫灯', '散射', '暖调', '冷调', '昏黄', '清透', '冷蓝')
+_SCENE_DECOR_WORDS = _SCENE_STRONG_DECOR + (
+    '墙面', '斑驳墙', '窗棂', '雕花', '屏风', '菱花镜', '妆台', '太师椅',
+    '纱帘', '鲛绡帐', '青砖', '青石', '干净虚化', '画面纯净')
+_DECOR_TAILS = ('为背景', '作底', '为底', '为前景', '作前景', '铺地', '纵深', '半卷')
+_LIGHT_MOTION = ('转暗', '忽转', '骤暗', '摇曳', '流转', '渐亮', '渐暗', '变暗', '亮起',
+                 '滑过', '扫过', '掠过', '移过', '照进', '打在', '沿', '浮动',
+                 '一挑', '微动', '轻晃', '摇曳')
+_RELATION_ACTS = (
+    '坐在', '站', '立', '手持', '握', '扶', '推', '绕到', '探出', '欠身', '起身',
+    '坐起', '冲', '退', '转身', '回头', '望', '盯', '指', '摸', '拍', '晃', '翕动',
+    '并置', '悬于', '停在', '落在', '傍在', '围在', '压在', '在侧', '隔着', '对视',
+    '相望', '举', '捂', '示意', '比划', '梳', '啄', '衔', '追', '倒', '睁', '摇',
+    '捏', '攥', '靠', '倚', '吹', '掠', '抖', '颤', '笑', '哭', '愣', '怔', '喘',
+    '沉默', '发抖', '摸出', '合上', '翻过', '展开', '收于', '抬', '低')
+
+
+def strip_scene_decor(text):
+    """v1.6.45：剥离 frame/action 里复述场景参考图的静态陈设/常驻光线短句。
+    保留：景别机位、人物动作、人物与场景/道具的空间关系、道具位置、动态光线变化。
+    数据层 frame/action 不动（02 分镜脚本仍需场景信息供人读），只在 07 H3 正文过滤。"""
+    if not text:
+        return text
+    segs = [x.strip() for x in re.split(r'[，；、]', str(text)) if x.strip()]
+    kept = []
+    for s in segs:
+        # ① 动态光线变化（剧情所需：转暗/骤暗/滑过/扫过/摇曳）→ 保留
+        if any(w in s for w in _LIGHT_MOTION):
+            kept.append(s)
+        # ② 强静态光线词（冷光/暖光/天光/宫灯等，即使带「落在脸上/自左斜入」这类弱动作
+        #    也是陈设复述，动态变化已在①豁免）→ 剥离
+        elif any(w in s for w in _SCENE_STRONG_DECOR):
+            continue
+        # ③ 人物动作 / 空间关系 → 保留
+        elif any(w in s for w in _RELATION_ACTS):
+            kept.append(s)
+        else:
+            # ④ 弱陈设（背景/作底/墙面/屏风等）：去陈设词后残差 ≤4 字（只剩修饰语）→ 剥离
+            _residue = s
+            for _w in sorted(_SCENE_DECOR_WORDS + _DECOR_TAILS, key=len, reverse=True):
+                _residue = _residue.replace(_w, '')
+            _is_decor = (s.endswith(_DECOR_TAILS)
+                         or any(w in s for w in _SCENE_DECOR_WORDS))
+            if not (_is_decor and len(_residue.strip()) <= 4):
+                kept.append(s)
+    return '，'.join(kept)
+
+
 def props_of(s):
     return [D.ASSETS[n]['name'] for n in s['props'] if n in D.ASSETS]
 
@@ -135,7 +189,7 @@ def build_script():
     hooks = hook_shots()
     hm = hook_mode()
     opening = (f"开场 {len(hooks)} 镜{HOOK_LABEL[hm]}" if hooks else "无钩子镜，正片直接开场")
-    L = [f"# 《{D.TITLE}》短剧剧本 · 六产物管线版", "",
+    L = [f"# 《{D.TITLE}》短剧剧本 · 八产物管线版", "",
          f"> {D.SOURCE}｜{len(D.SHOTS)} 镜 × {D.DUR}s = {len(D.SHOTS)*D.DUR:.0f}s｜{D.ASPECT}｜台词逐字保留｜{opening}", ""]
     if hooks:
         L += [f"## 开场钩子（{'画外旁白' if hm == 'narration' else '剧中人物/动作'}）", ""]
@@ -248,24 +302,51 @@ def build_storyboard():
     return w("02_分镜脚本.md", "\n".join(L))
 
 
-# ============ 03 资产图提示词（Qwen Image 2.1 文生图规范 · observer 视角） ============
-def build_assets():
-    L = [f"# 《{D.TITLE}》资产图提示词 · Qwen Image 2.1 文生图", "",
+# ============ 03/04/05 资产图提示词（三套模型规范 · 共享一份 OBS_* 事实） ============
+# v1.6.46：同一批资产按三种模型规范各出一套，外观事实完全一致、只在组织与措辞上区分。
+ASSET_SETS = (
+    ("03_资产图提示词_MOSS-Image.md", "MOSS-Image", "ASSET_PROMPT_MOSS",
+     "长自然语言段落：主体+动作 → 场景 → 位置构图 → 光线材质 → 色调氛围；画面文字用引号、"
+     "关 Prompt Enhance、排除项以正向句写进正文。英文优先，本管线中文输出。"),
+    ("04_资产图提示词_H3Image.md", "MiniMax H3 Image", "ASSET_PROMPT_H3IMAGE",
+     "描述整张图：先整体成品，再逐元素写位置（左侧/右侧/正中/上排/下排），末尾附简短排除清单"
+     "（无多余人物/手指/边框）。多图时按 image 1/2 分工，本管线文生图无参考图。"),
+    ("05_资产图提示词_QwenImage21.md", "Qwen Image 2.1", "ASSET_PROMPT_QWEN",
+     "画种定调句 + 主体细节 + 环境 + 光线镜头 + 末尾一行描述性风格标签；中文与英文等价、"
+     "比例不写正文、禁评分型标签、否定改正向陈述。"),
+)
+
+
+def _build_asset_set(fname, model, attr, spec):
+    """生成一套资产图提示词 md。三套共享五视图/场景/道具结构锚，按规范措辞组织。"""
+    prompts = getattr(D, attr, None) or D.ASSET_PROMPT
+    L = [f"# 《{D.TITLE}》资产图提示词 · {model}", "",
          f"> 共 {len(D.ASSETS)} 张：角色五视图设定板 + 场景镜头视角空镜 + 道具单张。全部中文，可直接复制粘贴。", "",
-         "> **角色按用户模板（3:4 白底上下分区五视图）**：上部面部特写二视图（正面+左侧90度、可辨认为同一人）；"
-         "下部全身三视图（正面无头部、左侧90度无头部、背面有头部），三张全身共用五条绝对基准"
-         "（脚底线/髋线/肩线/颈部切断面对齐下巴底/身高比例）。3:4 写进正文，出图节点同步设 3:4。", "",
+         f"> **规范**：{spec}", "",
+         "> **角色按用户模板（16:9 横屏 5 View 左中右分区）**：全局锁定 5 张图——"
+         "左区头部正面+左下90°侧脸特写（五官10项锁定）；中区无头正面站姿+无头90°侧面站姿"
+         "（颈部平整截断、只剩颈部以下）；右区全身背面站姿（有头）。16:9 写进正文，出图节点同步设 16:9。", "",
          "> **场景按视频镜头视角写**：电影摄像机平视机位（贴近人眼高度、真实纵深透视）的无人实景空镜，"
          "不再是 45° 等轴测全景；画面方位与站位锚点一致。", "",
-         "> **道具仅单张白底写实照**（全貌+关键细节）。场景/道具按 Qwen Image 2.1 observer 规范："
-         "分区走位、颜色带材质修饰、光照独立成句、结尾整体构图；画幅 16:9 在出图节点设置（不写进正文）。", ""]
+         "> **道具仅单张白底写实照**（全貌+关键细节）；画幅 16:9 在出图节点设置（不写进正文）。", "",
+         f"> 同一批资产的另外两套规范见 03 / 04 / 05 三个文件：外观事实一致、仅组织与措辞不同。", ""]
     for n, a in D.ASSETS.items():
         L += [f"## 图{n} · {a['name']}（{a['type']} · {a['code']}）", "",
-              "```text", D.ASSET_PROMPT[n], "```", ""]
-    return w("03_资产图提示词.md", "\n".join(L))
+              "```text", prompts[n], "```", ""]
+    return w(fname, "\n".join(L))
 
 
-# ============ 04 音色参考提示词（Qwen3-TTS VoiceDesign） ============
+def _build_asset_sets():
+    """一次生成 03/04/05 三套资产图提示词。"""
+    return [_build_asset_set(*cfg) for cfg in ASSET_SETS]
+
+
+def build_assets():
+    """向后兼容入口：生成 Qwen Image 2.1 一套（旧脚本只调它时零回归）。"""
+    return _build_asset_set(*ASSET_SETS[2])
+
+
+# ============ 06 音色参考提示词（Qwen3-TTS VoiceDesign） ============
 def voice_prompt(n):
     """Qwen3-TTS「音色描述」节点拼接顺序：基础音色, 音色质感, 情感状态, 风格场景, 自定义描述."""
     v = D.VOICE_DESC[n]
@@ -290,10 +371,10 @@ def build_voice():
               f"- **自定义描述**：{v['custom']}",
               "- **音色提示词**（可直接复制，填入声音设计节点「提示词」）：", "",
               "```text", voice_prompt(n), "```", ""]
-    return w("04_音色参考提示词.md", "\n".join(L))
+    return w("06_音色参考提示词.md", "\n".join(L))
 
 
-# ============ 05 H3 视频提示词（V8 Ref2VA 六段式 · 资产图参考生视频） ============
+# ============ 07 H3 视频提示词（V8 Ref2VA 六段式 · 资产图参考生视频） ============
 def ref_assets_of(s):
     """该镜参考资产图：角色(排除混入的道具号) → 场景 → 道具，去重。
     返回资产图全局号；提示词保留这些全局号，跨镜一致（用户裁定 2026-11-30 晚）。"""
@@ -442,6 +523,11 @@ def _first_frame_mode():
     return bool(getattr(D, 'FIRST_FRAME_MODE', getattr(D, 'GUIDE_FRAMES', 0) == 1))
 
 
+def _is_scenery(s):
+    """纯空镜判定（与 data._is_scenery_shot / 空镜 perf 分支同源）：无在场角色 + eyes 含「无视线」。"""
+    return not (s.get('chars') or []) and '无视线' in str(s.get('eyes') or '')
+
+
 def shot_guide(s):
     """v6.1：本镜是否启用段间引导（全局开 + dur≥门槛 + 非首镜 + 与前镜同场景）。
     D.shot_guide 存在时以其为准（模板已内置场景门）；旧数据回退到本地判定。"""
@@ -471,6 +557,17 @@ def guide_head(s):
         f"<Subject {c}>（{D.ASSETS[c]['name']}）" if c in here else D.ASSETS[c]['name']
         for c in prev_roles) if prev_roles else "画面中人物与景物")
     if _first_frame_mode():
+        # v1.6.55：空镜段开引导时，上一段尾帧带人物——首帧承接后镜头沿视线移向空镜主体、
+        # 人物自然退出画面（这正是「由人物切到窗/灯」的镜头意图），避免把人物钉在纯空镜开头。
+        if _is_scenery(s):
+            focus = (getattr(D, 'SCENERY_FOCUS', {}) or {}).get(s['no'], '')
+            _who = "、".join(D.ASSETS[c]['name'] for c in prev['chars']
+                             if D.ASSETS.get(c, {}).get('type') == '角色')
+            move = (f"镜头沿{_who}的视线方向平稳移向{focus}、{_who}自然退出画面" if (focus and _who)
+                    else "镜头平稳移向本段空镜主体、画面中人物自然退出")
+            return (f"[Shot 1] 于 00:00.000 起：首帧承接上一段最后一帧（{_who or '画面中人物'}仍在画面中），"
+                    f"构图/灯光方向/颜色与上一段末帧自然连续；随后{move}，"
+                    f"转为无人物空镜并在本段内展开下述景物变化。\n")
         return (f"[Shot 1] 于 00:00.000 起：首帧承接上一段最后一帧，"
                 f"{prev_who}的站位/姿态/表情/视线/朝向/构图/灯光方向/颜色/道具位置"
                 f"与上一段末帧自然连续，随后在本段内展开下述动作。\n")
@@ -519,7 +616,8 @@ def speech_window(s):
 def h3_prompt(s):
     """看板「③ 投喂提示词原文」六段式：subject_definitions / summary / retention_analysis /
     detailed_description / overall_soundscape / non_diegetic_music。
-    定义行 <Subject N>=名：描述（来自 <Picture N>），角色附音色；正文 <Subject N>（SN）x==N。"""
+    定义行 <Subject N>=名（来自 <Picture N>），不复述资产外观（v1.6.43），声音只写参考音频 <audio N>（v1.6.44，不写音色文字）；正文 <Subject N>（名）x==N，
+    场景陈设零复述（v1.6.45）：正文只写空间关系/动作/动态光变，静态陈设与常驻光线由参考图承载。"""
     refs = ref_assets_of(s)
     imgfx = getattr(D, 'IMGFX', {})
     # 先定本镜参考音频号：定义段与正文必须用同一个 N（0=旁白、无资产号的鸟单独编号）
@@ -529,25 +627,22 @@ def h3_prompt(s):
                else free_key if s['line'] and free_key is not None
                else next((c for c in roles_in(s) if c in vd), None))
 
-    # ① subject_definitions
+    # ① subject_definitions（v1.6.43 资产图零复述 + v1.6.44 声音零描述）
+    # 外观由 <Picture N> 承载、不文字复述（v1.6.43）；声音由 <audio N> 参考音频承载、
+    # 不写「音色：…」文字（v1.6.44）——用户裁定「音色、声音采用调用参考音频的方式，
+    # 不在视频提示词中单独写」。定义行只保留主体名 + 图号 + 参考音频调用。
     defs = []
     for n in refs:
         a = D.ASSETS[n]
-        desc = (D.imgfx_of(s, n) if hasattr(D, 'imgfx_of') else imgfx.get(n)) or f"{a['name']}：{a.get('short', '')}"
-        line = f"<Subject {n}>={a['name']}：{desc}"
+        line = f"<Subject {n}>={a['name']}（来自 <Picture {n}>）。"
         if a['type'] == '角色':
-            line += (f"。音色：{D.VOICE[n]}（来自 <Picture {n}>）。"
-                     f"参考音频 <audio {n}>（仅作为声音参考）。")
-        else:
-            line += f"（来自 <Picture {n}>）。"
+            line += f"参考音频 <audio {n}>（仅作为声音参考）。"
         defs.append(line)
     # 参考音频定义占位符必须写在最前面、与资产图定义写在一起：
     # 有资产图的角色已随其定义行声明；无资产图的旁白/发声体单独补一行。
     if audio_n is not None and not any(f"<audio {audio_n}>" in d for d in defs):
         who = getattr(D, 'VOICE_LABEL', {}).get(audio_n, "画外声音")
-        voice = getattr(D, 'VOICE', {}).get(audio_n) or vd.get(audio_n, {}).get('node', '')
-        defs.append(f"{who}（无资产参考图）：音色：{voice}。"
-                    f"参考音频 <audio {audio_n}>（仅作为声音参考）。")
+        defs.append(f"{who}（无资产参考图）：参考音频 <audio {audio_n}>（仅作为声音参考）。")
 
     # ② summary
     roles = roles_in(s)
@@ -573,8 +668,10 @@ def h3_prompt(s):
     else:
         summary = f"[reference generation] {ctext} 于{scene_of(s)}，{s['dur']} 秒，{e}。"
 
-    # ③ retention_analysis
-    rets = [f"<Subject {n}>（出现于 [Shot 1] 至 [Shot 1]）：fully_preserved - {lock_desc(n, s)}。"
+    # ③ retention_analysis（v1.6.43：泛指保留锚，不再列具体外观标志物）
+    # 外观全由参考图承载，H3 官方 fully_preserved 只需声明「保留」，具体长相看图即可；
+    # 写具体标志物既冗余又可能与参考图冲突（如文字写六指、图里是五指）。
+    rets = [f"<Subject {n}>（出现于 [Shot 1] 至 [Shot 1]）：fully_preserved - 参考图外观全程保留。"
             for n in refs]
 
     def _tc(x):
@@ -594,7 +691,10 @@ def h3_prompt(s):
         m = re.match(r'^([^，]+)，', r)
         if m and any(k in m.group(1) for k in getattr(D, 'FRAMING', {})):
             r = r[m.end():]
-        a = str(sh.get('action') or '')
+        # v1.6.45 场景陈设零复述：先剥静态陈设/常驻光线，再注入主体标签、
+        # 末尾靠兜底句以「背景是/前景可见<Subject N>」补回场景/道具的空间关系。
+        r = strip_scene_decor(r)
+        a = strip_scene_decor(str(sh.get('action') or ''))
         # 一次性正则替换：防「甲父」替成 <Subject 5>（甲父）后残留「甲」
         # 被二次替换成 <Subject 2>（甲）→ 嵌套占位符，H3 会认错主体。
         _names = {D.ASSETS[n]['name']: n for n in refs_here}
@@ -633,17 +733,17 @@ def h3_prompt(s):
             if len(roles_here) >= 2:
                 others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles_here if c != spk)
                 pre += f"画面中的{others}保持闭口，只做倾听与表情反应；"
-            return pre + f"以{D.VOICE[spk]}说：<d>[Chinese] {line}</d>"
+            # v1.6.44：声音靠参考音频调用，正文不再写「以…声说」的音色文字
+            return pre + f"<d>[Chinese] {line}</d>"
         if line:
             look = free_speaker('LOOK', '画面中的发声体')
             name = free_speaker('NAME', '画外发声者')
-            voice = free_speaker('VOICE', '自然声线')
             mouth = free_speaker('MOUTH', '口部')
             pre = f"画面中{look}的{mouth}随台词开合、严格对口型（lip-sync）；"
             if roles_here:
                 others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles_here)
                 pre += f"画面中的{others}保持闭口，只做倾听反应；"
-            return pre + f"{name}以{voice}说：<d>[Chinese] {line}</d>"
+            return pre + f"{name}：<d>[Chinese] {line}</d>"
         return "口型锁定：画面中人物保持闭口，不做说话或口型动作。"
 
     def _speech_window(sh, is_last, start_sec, dur_sec):
@@ -669,10 +769,12 @@ def h3_prompt(s):
         _se, _ex, _ey, _mi = (sh.get('emotion'), sh.get('expression'), sh.get('eyes'), sh.get('micro'))
         if (shot_style_type(sh) == 'silent' and not (sh.get('chars') or [])
                 and '无视线' in str(_ey or '')):
-            perf = f"{_dur} 秒内{_mi}，画面无人物入画。"
+            _exit = "段首人物退出后，" if shot_guide(s) else ""
+            perf = f"{_dur} 秒内{_mi}，{_exit}画面无人物入画。"
         else:
             perf = (f"情绪{_se}，表情{_ex}，{_ey}；{_dur} 秒内{_mi}。")
-        cam = framing_of(sh.get('camera') or s['camera'], sh)
+        # v1.6.45：机位字段里的常驻光线（油灯昏黄/宫灯暖光等）也属陈设复述，先剥离
+        cam = strip_scene_decor(framing_of(sh.get('camera') or s['camera'], sh))
         core = (f"{cam}，{lead}{gap}{r}。{a}。{perf}")
         if k == 1:
             if shot_guide(s):
@@ -705,11 +807,13 @@ def h3_prompt(s):
         shot += guide_tail(s)
         detailed = style_line(s) + "\n" + shot
     else:
-        # 单 shot：完全走原有逻辑，保持既有全绿状态
+        # 单 shot：走原有逻辑；v1.6.45 先剥静态陈设/常驻光线，只保留空间关系与动作
         rel, act = s['frame'], s['action']
         m = re.match(r'^([^，]+)，', rel)
         if m and any(k in m.group(1) for k in getattr(D, 'FRAMING', {})):
             rel = rel[m.end():]
+        rel = strip_scene_decor(rel)
+        act = strip_scene_decor(act)
         # 同上：一次性替换，防包含关系名字产生嵌套占位符
         _names = {D.ASSETS[n]['name']: n for n in refs}
         if _names:
@@ -731,10 +835,11 @@ def h3_prompt(s):
         longtake = "一镜到底、全程单一连续镜头、不切镜不剪辑；" if s['dur'] >= 8 else ""
         if (shot_style_type(s) == 'silent' and not (s.get('chars') or [])
                 and '无视线' in str(s.get('eyes') or '')):
-            perf_line = f"{s['dur']} 秒内{micro}，画面无人物入画。"
+            _exit = "段首人物退出后，" if shot_guide(s) else ""
+            perf_line = f"{s['dur']} 秒内{micro}，{_exit}画面无人物入画。"
         else:
             perf_line = (f"情绪{e}，表情{ex}，{ey}；{s['dur']} 秒内{micro}。")
-        core = (f"{framing_of(cam, s)}，{longtake}{lead}{gap}{rel}。{act}。{perf_line}")
+        core = (f"{strip_scene_decor(framing_of(cam, s))}，{longtake}{lead}{gap}{rel}。{act}。{perf_line}")
         if shot_guide(s):
             shot = guide_head(s) + core if _first_frame_mode() else (
                 guide_head(s) + f"From {_tc0}, without a cut, " + core)
@@ -778,12 +883,12 @@ def build_h3():
          f"> **参考音频同样全局编号**：`<audio N>` 的 N=音色资产号+1（旁白=1、角色1=2…，与 <Audio N> 对齐），全片一致、不再按定义行顺序重排；导演台公共参数池挂全部音频槽，每镜执行时只取该镜引用的 <=3 段压缩成 <Audio 1..j>。", "",
          "> 六段式与看板「③ 投喂提示词原文」一致：subject_definitions / summary / "
          "retention_analysis / detailed_description / overall_soundscape / non_diegetic_music；"
-         "定义行 `<Subject N>=名：描述（来自 <Picture N>）`，N=**资产图全局号**（图1..图21，跨镜一致）；角色附音色与参考音频；参考音频按 H3 无映射模式写 `<audio N>`（**N=音色资产号+1 全局号**，跨镜一致），只在 subject_definitions 声明（无资产图的发声体单独补行），正文靠说话人 ID (SN) 绑定音色、不再写音频占位符；正文 `<Subject N>（SN）` 与全局资产号 N 对齐，"
+         "定义行 `<Subject N>=名（来自 <Picture N>）`，**不复述资产外观**（外观由参考图承载，见 v1.6.43），N=**资产图全局号**（图1..图21，跨镜一致）；角色只附参考音频、**不写音色文字**（v1.6.44，音色/声音靠调用参考音频承载）；参考音频按 H3 无映射模式写 `<audio N>`（**N=音色资产号+1 全局号**，跨镜一致），只在 subject_definitions 声明（无资产图的发声体单独补行），正文靠说话人 ID (SN) 绑定音色、不再写音频占位符与「以…声说」音色描述；正文 `<Subject N>（名）` 与全局资产号 N 对齐；**场景陈设零复述（v1.6.45）**：正文只写空间关系/动作/动态光变，静态场景陈设与常驻光线（竹窗冷光、旧纸墙面、宫灯暖光等）由场景参考图承载、不文字复述，"
          "台词逐字保留于 <d> 块。", "",
          f"> **开场钩子模式**：`HOOK_MODE={hook_mode()}`（{HOOK_LABEL[hook_mode()]}）；"
          + ("旁白镜用 `VOICE[0]` 出声不出镜。" if hook_mode() == 'narration'
             else "全片无画外旁白、无音频0_旁白.wav，开场钩子由剧中人物/动作或正片承担。"), "",
-         "> **参考音频**（见 `04_音色参考提示词.md`）仅作为声音参考：只取音色/语气，不照抄词句与节奏、不驱动口型；"
+         "> **参考音频**（见 `06_音色参考提示词.md`）仅作为声音参考：只取音色/语气，不照抄词句与节奏、不驱动口型；"
          "台词与逐字口型以 `<d>` 块为准。", ""]
     frames, sec, tc, fps, audio_sec, margin, repro_sec = _guide_cfg()
     if any(shot_guide(s) for s in D.SHOTS):
@@ -799,11 +904,18 @@ def build_h3():
               f"引导镜台词加显式时间窗「说完点 = 总时长 − 段尾定格 {sec}s」，使上段结尾闭口、防下段取到说话画面自编台词。"
               f"{_mode_desc}。分镜 4–10s 按剧情需求。", ""]
     else:
-        L += ["> **段间引导全局关闭（用户裁定 2026-11-30，v1.6.13）**："
-              "尾帧/首帧叠加与声音错乱仍会发生，故 `GUIDE_FRAMES=0`、导演包 `continuityEnabled=false`、"
-              "所有段 `continuityFromPrev=false`；H3 不写复现区/时间窗/段尾定格，每镜独立生成。"
-              "衔接靠固定机位保证：同场景固定机位禁推拉，换场按剧情需要才用推拉（≤15%）；"
-              "分镜 4–10s 按剧情需求（同场景连续镜合并成长镜）。", ""]
+        if frames:
+            L += [f"> **段间引导：本片无触发段对（规则判定结果，非全局关闭）**：`GUIDE_FRAMES={frames}` 为合法档位，"
+                  "但逐镜判定「非首镜 + 同场景 + 同人物集合」后，本片相邻段全部为换人/换场/空镜切换，"
+                  "没有任何一段满足引导条件，故导演包 `continuityEnabled=false`、所有段 `continuityFromPrev=false`，"
+                  "H3 不写首帧承接声明——这是按规则的正常结果，不是因尾帧叠加故障而关闭。"
+                  "衔接靠同场景固定机位禁推拉保证，独立镜走 0.5s 普通收势；分镜 4–10s 按剧情需求。", ""]
+        else:
+            L += ["> **段间引导全局关闭（用户裁定 2026-11-30，v1.6.13）**："
+                  "尾帧/首帧叠加与声音错乱仍会发生，故 `GUIDE_FRAMES=0`、导演包 `continuityEnabled=false`、"
+                  "所有段 `continuityFromPrev=false`；H3 不写复现区/时间窗/段尾定格，每镜独立生成。"
+                  "衔接靠固定机位保证：同场景固定机位禁推拉，换场按剧情需要才用推拉（≤15%）；"
+                  "分镜 4–10s 按剧情需求（同场景连续镜合并成长镜）。", ""]
     if style_name():
         slug = style_name()
         ov = getattr(D, 'STYLE_OVERRIDE', {}) or {}
@@ -817,7 +929,7 @@ def build_h3():
         L += [f"## {s['code']} · 第{s['ep']}集 · {scene_of(s)}", "",
               f"**参考资产**：{'、'.join(D.ASSETS[n]['name'] for n in ref_assets_of(s))}｜**时长**：{s['dur']}s", "",
               "```text", h3_prompt(s), "```", ""]
-    p = w("05_H3视频提示词.md", "\n".join(L))
+    p = w("07_H3视频提示词.md", "\n".join(L))
     d = os.path.join(ROOT, "逐镜投喂")
     os.makedirs(d, exist_ok=True)
     for f in os.listdir(d):
@@ -829,6 +941,8 @@ def build_h3():
 
 
 if __name__ == "__main__":
-    # 六产物：00故事梗概 → 01剧本 → 02分镜脚本 → 03资产图提示词 → 04音色参考提示词 → 05H3视频提示词
-    for f in (build_synopsis, build_script, build_storyboard, build_assets, build_voice, build_h3):
-        print("生成", f.__name__, "->", os.path.basename(f()))
+    # 八产物：00故事梗概 → 01剧本 → 02分镜脚本 → 03Moss资产图 → 04H3Image资产图 → 05Qwen资产图 → 06音色 → 07H3
+    for f in (build_synopsis, build_script, build_storyboard, _build_asset_sets, build_voice, build_h3):
+        r = f()
+        names = [os.path.basename(x) for x in r] if isinstance(r, list) else [os.path.basename(r)]
+        print("生成", f.__name__, "->", "、".join(names))

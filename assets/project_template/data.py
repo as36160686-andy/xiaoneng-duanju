@@ -2,15 +2,17 @@
 """新项目单一真相源模板 — 复制到项目 _构建/ 后按剧填写
 所有 md / txt / HTML 由 build.py + build_board.py 从本文件生成，禁止手改产物。
 
-资产图提示词按 Qwen Image 2.1 文生图规范用 observer 视角书写：
-填 OBS_CHAR / OBS_SCENE / OBS_PROP 三组数据字典，由 asset_observer.build_all() 组装成 ASSET_PROMPT。
-角色资产图=3:4 白底上下分区五视图设定板；场景=镜头视角无人空镜；道具=单张白底照。
-六产物流程（故事梗概→剧本→分镜脚本→资产图提示词→音色参考提示词→H3视频提示词），无分镜图环节：
-资产图直接作 H3 V8 Ref2VA 参考图；IMGFX 提供每张资产图的丰富描述（subject_definitions 用）。
+资产图提示词按三种模型规范各出一套（v1.6.46）：填 OBS_CHAR / OBS_SCENE / OBS_PROP 三组数据字典，
+由 asset_observer 的 build_all_moss / build_all_h3image / build_all_qwen 组装成三套 ASSET_PROMPT_*，
+共享同一份外观事实。角色资产图=16:9 横屏 5 View 左中右分区（2头面特写+2无头站姿+1全身背面）；场景=镜头视角无人空镜；道具=单张白底照。
+八产物流程（故事梗概→剧本→分镜脚本→03 Moss资产图→04 H3Image资产图→05 Qwen资产图→音色参考提示词→H3视频提示词），
+无分镜图环节：资产图直接作 H3 V8 Ref2VA 参考图；IMGFX 提供每张资产图的丰富描述（subject_definitions 用）。
 
 文件名与字段均为通用示例，按你的剧本替换全部内容即可。
 """
-from asset_observer import build_all as obs_build_all
+from asset_observer import (build_all_moss as obs_build_moss,
+                            build_all_h3image as obs_build_h3image,
+                            build_all_qwen as obs_build_qwen)
 
 # ---------- 项目元信息 ----------
 TITLE = "示例剧名"
@@ -30,7 +32,7 @@ LOCK_LEDGER = """<!-- LOCK-LEDGER:BEGIN -->
 [LOCK] name=ASPECT | value=16:9 | src=user | ev=卡片勾选「16:9 横屏」 | ts=2026-01-01T09:00
 [LOCK] name=DELIVERY | value=单文件 HTML 工作台 | src=user | ev=卡片勾选「单文件 HTML 工作台（本管线固定）」 | ts=2026-01-01T09:00
 [LOCK] name=SEAM | value=末 0.5 秒定格收势 | src=user | ev=卡片勾选「末 0.5 秒定格收势」 | ts=2026-01-01T09:00
-[LOCK] name=CHAR_BOARD | value=3:4 上下分区五视图 | src=user | ev=卡片勾选「3:4 上下分区五视图（本管线固定）」 | ts=2026-01-01T09:00
+[LOCK] name=CHAR_BOARD | value=16:9 横屏 5 View 三分区五视图 | src=user | ev=卡片勾选「16:9 横屏 5 View 三分区五视图（本管线固定）」 | ts=2026-01-01T09:00
 [LOCK] name=SCENE | value=镜头视角空镜一张 | src=user | ev=卡片勾选「镜头视角空镜（本管线固定）」 | ts=2026-01-01T09:00
 [LOCK] name=STYLE | value=真实写实风格 | src=user | ev=卡片勾选「真实写实风格（本管线固定）」 | ts=2026-01-01T09:00
 [LOCK] name=CONFIRM | value=自动续跑 | src=user | ev=卡片勾选「自动续跑」 | ts=2026-01-01T09:00
@@ -66,11 +68,14 @@ HOOK_MODE = "narration"
 DIRECTOR_STYLE = None
 STYLE_OVERRIDE = None
 
-# ---------- 段间引导：同人物同场景开 1 帧首帧锚定（用户裁定 2026-12-01）----------
+# ---------- 段间引导：同场景内同人物 / 人物↔空镜切换 开 1 帧首帧锚定（用户裁定 2026-12-01，v1.6.55 扩展）----------
 # 导演台新增 1 帧引导（continuityOverlapFrames=1 → is_first_frame_mode）：下一段直接取
 # 上一段最后一帧作本段首帧图（keyframe pin），画面严丝合缝、插件强制关音频 pin。
 #   同人物 + 同场景连续镜开引导（默认 GUIDE_FRAMES=1，合法档 1/5/22/39/56）；
-#   换人 / 换场 / 首镜关引导（独立镜），避免把上一个人的画面 pin 进来串画面。
+#   v1.6.55：同场景「人物→空镜 / 空镜→人物」也开引导——保证空镜段与主镜段空间连续，
+#     否则空镜段另用场景资产图独立生成会漂移（实测窗/案/灯相对位置变了）。
+#     ★前提：空镜前的人物段尾镜须把镜头移向空镜主体、尾帧落在干净空镜上，避免把人带进空镜开头。
+#   换人（不同角色）/ 换场 / 首镜关引导（独立镜），避免把上一个人的画面 pin 进来串画面。
 # 1 帧首帧锚定**没有**静止复现区/From 切点：本段从 00:00.000 起即新画面、首帧与上段末帧连续。
 # 旧 22 帧 motion context 模式仍可用（GUIDE_FRAMES=22）：段首复现 0.917s + From 切点 + 段尾定格 1.0s。
 # 全局档位：continuityOverlapFrames 是 timeline.output 级、段级只有连续性布尔开关，故帧数全片统一。
@@ -118,16 +123,35 @@ PACK_MEGAPIXELS = 0.4
 DUR = 4
 DUR_BY_NO = {}                               # {镜号: 整数秒}，空则全镜用 DUR
 GUIDE_MIN_DUR = 4
+def _is_scenery_shot(s):
+    """纯空镜判定：无在场角色 + PERF eyes 含「无视线」。与 build.py 的空镜判定同源。"""
+    return not (s.get('chars') or []) and '无视线' in str(s.get('eyes') or '')
+
+
 def shot_guide(s):
-    """用户裁定：同人物 + 同场景连续镜开段间引导，保证衔接自然无缝。
-    2026-12-01 起默认 1 帧首帧锚定（下段取上段尾帧作首帧图、不引导音频）。
-    判定：GUIDE_FRAMES>0、非首镜、与前镜同场景且同人物集合（换人/换场关引导防串画面）。"""
+    """用户裁定（v1.6.55 扩展）：同场景 + {人物集合相同 或 人物↔空镜切换} 开段间引导。
+    - 同人物同场景连续镜：开（保证衔接无缝）。
+    - 人物→空镜 / 空镜→人物（同场景）：开（保证场景空间连续，防空镜段另起构图漂移）。
+      ★前提：空镜前的那个人物段尾镜须把镜头移向空镜主体、尾帧落在空镜上（见 SKILL 6d），
+       这样 pin 过去的尾帧本身就是干净空镜，不会把人物带进空镜段开头。
+    - 换人（不同角色）/ 换场：关（防把上一个角色的画面 pin 进来串场）。
+    2026-12-01 起默认 1 帧首帧锚定（下段取上段尾帧作首帧图、不引导音频）。"""
     if not GUIDE_FRAMES or s.get('no', 1) <= 1:
         return False
     _prev = next((x for x in SHOTS if x.get('no') == s.get('no') - 1), None)
     if _prev is None or _prev.get('scene') != s.get('scene'):
         return False
-    return set(_prev.get('chars') or []) == set(s.get('chars') or [])
+    _p, _c = set(_prev.get('chars') or []), set(s.get('chars') or [])
+    if _p == _c:
+        return True
+    # v1.6.55：同场景人物↔空镜切换也开引导（空镜须为纯空镜）。
+    return (_is_scenery_shot(s) and bool(_p)) or (_is_scenery_shot(_prev) and bool(_c))
+
+
+# v1.6.55：纯空镜段的「空镜主体」——人物→空镜开引导时，首帧承接上段尾帧（带人），
+# 镜头沿上段人物视线移向此主体、人物自然退出。键=镜号；未登记的引导空镜走通用措辞。
+# 例：{2: "窗纸竹影与案上油灯", 8: "爆开的灯花与窗纸竹影"}
+SCENERY_FOCUS = {}
 
 # 道具连续性：props 挂载的道具必须在正文被提及，否则 H3 可能凭空画出。
 # 值为该道具的正文关键词任一命中即可；开场钩子蒙太奇（意象预告）豁免。
@@ -144,9 +168,15 @@ ASSETS = {
 # ---------- 资产图 observer 数据（Qwen Image 2.1 文生图规范）----------
 # 角色：age 用生命阶段（"二十出头""年方十五"），不要"22岁"；face/outfit/accessory 带材质与颜色修饰；
 #       side/back 描述侧面背面可见信息；aura 写气质。四视图结构与零文字末行由 asset_observer 自动加。
+# ★ v1.6.51 规则：每个角色必须填写 gender（性别）与 nationality（国籍/地域）；
+#   三套资产图提示词首句自动带出，validate.py 逐字硬门检查，缺字段或提示词缺描述即 FAIL。
+# ★ v1.6.54 规则：每个角色必须填写 hair（发型）与 hair_acc（发饰）；
+#   三套资产图左区头部特写自动带出，validate.py 逐字硬门检查，缺字段或提示词缺描述即 FAIL。
 OBS_CHAR = {
- 1: dict(age="二十出头的", identity="普通青年",
+ 1: dict(age="二十出头的", gender="男性", nationality="中国", identity="普通青年",
    face="一张清瘦长脸，颧骨略高、下颌线收窄、两颊微凹；细淡的眉、眉眼距偏窄，细长的眼睛眼尾微垂，挺直的鼻梁收向略尖的鼻头，薄而色淡的唇，面色略显苍白",
+   hair="黑色短发向后梳拢、发际线清楚、鬓角修短",
+   hair_acc="无发饰",
    outfit="一件洗得发白、袖口磨毛的灰色上衣，交领右衽，布面起球泛白，腰间系一条旧布带，同色布鞋鞋面有磨损",
    accessory="发间一支素木簪束起发髻，鬓角碎发贴服；左袖口有一处洗不掉的淡色磨痕",
    body_acc="左袖口淡色磨痕、腰间一条旧布带",
@@ -154,8 +184,10 @@ OBS_CHAR = {
    body_side="身形清瘦微驼、肩窄腿长，上衣下摆与袖口的磨白纹理明显",
    back="背面衣裙平整、腰间旧布带打结，木簪固定的发髻轮廓清楚，双手自然垂在身侧",
    aura="安静内敛、性情温吞，眉宇间透着一股执拗"),
- 2: dict(age="年方十八的", identity="青年女子",
+ 2: dict(age="年方十八的", gender="女性", nationality="中国", identity="青年女子",
    face="一张饱满的鹅蛋脸，颧骨平顺、下颌圆润收尖；眉形、眼型、鼻唇按本剧角色设定如实描述，取一处可复现的记忆点，肤色如实",
+   hair="长发按本剧角色设定如实描述（披肩/松挽/双髻等），发际线与鬓角处理一致",
+   hair_acc="发饰按本剧角色设定如实描述（簪/钗/步摇或无），正侧两面保持一致",
    outfit="服装按本剧角色设定如实描述：材质、颜色、剪裁、标志物可复现；不手持任何道具",
    accessory="发型与饰物按本剧角色设定填写；身体标志物（如腕饰）写入 body_acc 供无头视图使用",
    body_acc="腕间饰物、服装标志物等纯身体可见信息",
@@ -183,7 +215,11 @@ OBS_PROP = {
          light="光线是均匀的自然光，纸页与布纹的质感如实呈现"),
 }
 
-ASSET_PROMPT = obs_build_all(OBS_CHAR, OBS_SCENE, OBS_PROP)
+# 三套模型规范提示词：共享同一份 OBS_*，只按规范组织措辞（v1.6.46）
+ASSET_PROMPT_MOSS = obs_build_moss(OBS_CHAR, OBS_SCENE, OBS_PROP)      # 03 MOSS-Image
+ASSET_PROMPT_H3IMAGE = obs_build_h3image(OBS_CHAR, OBS_SCENE, OBS_PROP)  # 04 MiniMax H3 Image
+ASSET_PROMPT_QWEN = obs_build_qwen(OBS_CHAR, OBS_SCENE, OBS_PROP)      # 05 Qwen Image 2.1
+ASSET_PROMPT = ASSET_PROMPT_QWEN  # 兼容别名：旧代码/旧校验读 ASSET_PROMPT 即 Qwen 套
 
 # ---------- 声线（仅 H3 正文「以…声说」使用，非档案字段）----------
 # 0 = 画外旁白（开场钩子专用）：出声不出镜、不做口型；其余按资产号。
@@ -326,7 +362,7 @@ from perf_data import PERF as _PERF_BASE
 # 数量须 ≥ 实际钩子镜数；in_scene 模式改成对应剧中人物/动作的表演，none 模式可留空表。
 HOOK_PERF = [
  ("悬念铺设", "无人物，空镜静穆", "视线落向旧信与砚台", "信纸微动、光线轻移", "中远景稳定机位、平视、浅景深"),
- ("悬念抛出", "无人物，冷光肃杀", "视线停在泛黄纸页", "冷光沿纸面滑过、无跳切", "近景固定机位、平视、浅景深"),
+ ("悬念抛出", "无人物，气氛沉静", "视线停在泛黄纸页", "冷光沿纸面滑过、无跳切", "近景固定机位、平视、浅景深"),
 ]
 _n_hook = len([s for s in SHOTS if str(s.get('tag') or '').startswith('开场钩子')])
 assert len(HOOK_PERF) >= _n_hook, f"HOOK_PERF 仅 {len(HOOK_PERF)} 条，钩子镜有 {_n_hook} 镜"

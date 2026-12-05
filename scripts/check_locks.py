@@ -73,7 +73,7 @@ TEMPLATE = """<!-- LOCK-LEDGER:BEGIN -->
 [LOCK] name=ASPECT | value=16:9 | src=user | ev=卡片勾选「16:9 横屏」 | ts=2026-01-01T09:00
 [LOCK] name=DELIVERY | value=单文件 HTML 工作台 | src=user | ev=卡片勾选「单文件 HTML 工作台（固定）」 | ts=2026-01-01T09:00
 [LOCK] name=SEAM | value=末 0.5 秒定格收势 | src=user | ev=卡片勾选「末 0.5 秒定格收势」 | ts=2026-01-01T09:00
-[LOCK] name=CHAR_BOARD | value=3:4 上下分区五视图 | src=user | ev=卡片勾选「3:4 上下分区五视图（固定）」 | ts=2026-01-01T09:00
+[LOCK] name=CHAR_BOARD | value=16:9 横屏 5 View 三分区五视图 | src=user | ev=卡片勾选「16:9 横屏 5 View 三分区五视图（固定）」 | ts=2026-01-01T09:00
 [LOCK] name=SCENE | value=镜头视角空镜一张 | src=user | ev=卡片勾选「场景只出镜头视角空镜（固定）」 | ts=2026-01-01T09:00
 [LOCK] name=STYLE | value=真实写实风格 | src=user | ev=卡片勾选「真实写实风格（固定）」 | ts=2026-01-01T09:00
 [LOCK] name=CONFIRM | value=自动续跑 | src=user | ev=卡片勾选「自动续跑」 | ts=2026-01-01T09:00
