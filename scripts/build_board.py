@@ -6,14 +6,17 @@ import io, os, json, html, base64
 import data as D
 from build import (ROOT, h3_prompt, voice_prompt, scene_of, assets_of, props_of,
                    ref_assets_of, hook_mode, hook_shots, story_shots, voice_entries,
-                   HOOK_LABEL, shot_style_type, storyboard_rows)
-from director_pack import build_pack, build_pack_files, ASPECTS, MP_OPTIONS, DEFAULT_ASPECT, DEFAULT_MP
+                   HOOK_LABEL, shot_style_type, storyboard_rows, segment_timeline)
+from director_pack import (build_pack, build_pack_files, ASPECTS, MP_OPTIONS,
+                           DEFAULT_ASPECT, DEFAULT_MP, GUIDE_OPTIONS, DEFAULT_GUIDE)
 
 PACK_JS = r'''
 const PACK_FILES_B64='__PACK_FILES_B64__';
 const ASPECTS=__ASPECTS_JSON__;
 const DEF_ASPECT=__DEF_ASPECT__;
 const DEF_MP=__DEF_MP__;
+const DEF_GUIDE=__DEF_GUIDE__;
+const EMBEDDED_GUIDE=__EMBEDDED_GUIDE__;
 const CRC_TABLE=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[n]=c>>>0;}return t;})();
 function crc32(u8){let c=0xFFFFFFFF;for(let i=0;i<u8.length;i++)c=CRC_TABLE[(c^u8[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0;}
 function resolutionFor(ar,mp){const row=ASPECTS[ar];if(!row)throw new Error('未知画面比例: '+ar);const [wr,hr]=row;const scale=Math.sqrt(mp*1024*1024/(wr*hr));const mult=32;return {width:Math.round(wr*scale/mult)*mult,height:Math.round(hr*scale/mult)*mult};}
@@ -48,8 +51,10 @@ function makeZip(files){
 document.getElementById('packBtn').onclick=()=>{
  const ar=document.getElementById('aspectSel').value;
  const mp=parseFloat(document.getElementById('mpSel').value);
+ const gd=parseInt(document.getElementById('guideSel').value,10);
+ const isDefault=ar===DEF_ASPECT&&Math.abs(mp-DEF_MP)<1e-9&&gd===EMBEDDED_GUIDE;
  let blob;
- if(ar===DEF_ASPECT&&Math.abs(mp-DEF_MP)<1e-9){blob=new Blob([b64ToBytes(PACK_B64)],{type:'application/zip'});}
+ if(isDefault){blob=new Blob([b64ToBytes(PACK_B64)],{type:'application/zip'});}
  else{
   const files=JSON.parse(new TextDecoder().decode(b64ToBytes(PACK_FILES_B64)));
   const r=resolutionFor(ar,mp);
@@ -57,12 +62,16 @@ document.getElementById('packBtn').onclick=()=>{
    const o=JSON.parse(files[k]);
    o.output.mode='fixed';o.output.width=r.width;o.output.height=r.height;
    o.output.aspectRatio=ar;o.output.megapixels=mp;o.output.multiple=32;
+   // 段间引导帧数只改全局帧数档；段级 continuityFromPrev 布尔不动，
+   // 因此只对「需要引导的段」生效（其余段仍 0 帧独立镜）。
+   o.output.continuityOverlapFrames=gd;
+   o.output.continuityEnabled=(o.output.continuityEnabled&&gd>0);
    files[k]=JSON.stringify(o,null,2)+'\n';
   }
   blob=makeZip(files);
  }
  const url=URL.createObjectURL(blob),a=document.createElement('a');
- a.href=url;a.download='__TITLE__'+(ar===DEF_ASPECT&&Math.abs(mp-DEF_MP)<1e-9?'':'_'+ar.split(' ')[0].replace(':','x')+'_'+mp+'MP')+'_导演包.mmxpack.zip';
+ a.href=url;a.download='__TITLE__'+(isDefault?'':'_'+ar.split(' ')[0].replace(':','x')+'_'+mp+'MP'+'_引导'+gd+'帧')+'_导演包.mmxpack.zip';
  document.body.appendChild(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(url),2000);
 };
@@ -205,7 +214,12 @@ def build():
     for s in D.SHOTS:
         idx = len(prompts)
         dur = s.get('dur', D.DUR)
-        t, m = f'{s["code"]} · 07 H3 投喂原文', f'{dur}s · {scene_of(s)}'
+        # v1.6.58：07 看板卡片头同步 6i 分段续写时间轴元信息（与 07 md 逐字一致）。
+        _tl = segment_timeline(s)
+        m = (f'{dur}s · {scene_of(s)}｜有效新增 {_tl["new_content_seconds"]:g}s'
+             f'｜Guide 起点 {_tl["overlap_start"]:g}s'
+             f'（{_tl["actual_overlap_frames"]}帧/{_tl["fps"]}fps）')
+        t = f'{s["code"]} · 07 H3 投喂原文'
         hp = h3_prompt(s)
         prompts.append((t, m, hp))
         h3_cards.append(card(t, m, hp, idx))
@@ -218,10 +232,14 @@ def build():
     pack_mp = float(getattr(D, 'PACK_MEGAPIXELS', DEFAULT_MP))
     if pack_aspect not in {a[0] for a in ASPECTS} or pack_mp not in MP_OPTIONS:
         raise ValueError(f'默认导演包档位非法：{pack_aspect} / {pack_mp}')
-    pack_bytes, _timeline = build_pack(pack_shots, guide_frames=getattr(D, 'GUIDE_FRAMES', 5),
+    # 段间引导帧数是看板交付档位（默认 39 帧），与 data.py 的创作期 GUIDE_FRAMES 解耦：
+    # 内嵌包按默认档生成，下拉切档时浏览器端改写全局 continuityOverlapFrames。
+    # 段级 continuityFromPrev 沿用 shot_guide（仅「需要引导的段」为 true），不随档位改。
+    embedded_guide = DEFAULT_GUIDE
+    pack_bytes, _timeline = build_pack(pack_shots, guide_frames=embedded_guide,
                                        aspect=pack_aspect, megapixels=pack_mp)
     pack_b64 = base64.b64encode(pack_bytes).decode('ascii')
-    pack_files, _tl2, _res = build_pack_files(pack_shots, guide_frames=getattr(D, 'GUIDE_FRAMES', 5),
+    pack_files, _tl2, _res = build_pack_files(pack_shots, guide_frames=embedded_guide,
                                               aspect=pack_aspect, megapixels=pack_mp)
     # bytes（资产图）以 {__b64__: ...} 标记编码，浏览器端 makeZip 会还原成原始字节；
     # 这样切分辨率档位重建 zip 时，公共参数里挂好的资产图不会丢。
@@ -235,10 +253,14 @@ def build():
     mp_opts = ''.join(f'<option value="{m:g}"{" selected" if abs(m - pack_mp) < 1e-9 else ""}>{m:g} MP</option>'
                       for m in MP_OPTIONS)
     mp_label = '/'.join(f'{m:g}' for m in MP_OPTIONS)
+    guide_opts = ''.join(f'<option value="{g}"{" selected" if g == DEFAULT_GUIDE else ""}>{g} 帧</option>'
+                         for g in GUIDE_OPTIONS)
     pack_js = (PACK_JS.replace('__PACK_FILES_B64__', pack_files_b64)
                       .replace('__ASPECTS_JSON__', json.dumps({a: [w, h] for a, w, h in ASPECTS}, ensure_ascii=False))
                       .replace('__DEF_ASPECT__', json.dumps(pack_aspect, ensure_ascii=False))
                       .replace('__DEF_MP__', json.dumps(pack_mp))
+                      .replace('__DEF_GUIDE__', json.dumps(DEFAULT_GUIDE))
+                      .replace('__EMBEDDED_GUIDE__', json.dumps(embedded_guide))
                       .replace('__TITLE__', D.TITLE.replace("'", "\\'")))
 
     doc = f'''<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -284,7 +306,7 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 <header><h1>《{D.TITLE}》短剧 · 八产物管线工作台</h1>
 <div class="sub">{esc(D.SOURCE)}｜资产图直接参考生视频（V8 Ref2VA）｜00 梗概 → 01 剧本 → 02 分镜 → 03 Moss资产图 → 04 H3Image资产图 → 05 Qwen资产图 → 06 音色 → 07 H3视频提示词</div>
 <div class="stats"><div class="stat">镜头 <b>{len(D.SHOTS)}</b></div><div class="stat">总时长 <b>{total:.0f}s</b></div>
-<div class="stat">资产 <b>{len(D.ASSETS)}</b></div><div class="stat">音色 <b>{len(voice_entries())}</b></div><div class="stat">H3 提示词 <b>{len(D.SHOTS)}</b></div>{f'<div class="stat">导演风格 <b>{esc(slug)}</b></div>' if slug else ''}<label class="pkctl">画面比例 <select id="aspectSel" aria-label="导演包画面比例">{aspect_opts}</select></label><label class="pkctl">分辨率 <select id="mpSel" aria-label="导演包分辨率">{mp_opts}</select></label><button id="packBtn" class="packbtn" type="button">导出导演包</button><button id="themeBtn" class="theme" type="button">深色模式</button></div></header>
+<div class="stat">资产 <b>{len(D.ASSETS)}</b></div><div class="stat">音色 <b>{len(voice_entries())}</b></div><div class="stat">H3 提示词 <b>{len(D.SHOTS)}</b></div>{f'<div class="stat">导演风格 <b>{esc(slug)}</b></div>' if slug else ''}<label class="pkctl">画面比例 <select id="aspectSel" aria-label="导演包画面比例">{aspect_opts}</select></label><label class="pkctl">分辨率 <select id="mpSel" aria-label="导演包分辨率">{mp_opts}</select></label><label class="pkctl">段间引导 <select id="guideSel" aria-label="导演包段间引导帧数">{guide_opts}</select></label><button id="packBtn" class="packbtn" type="button">导出导演包</button><button id="themeBtn" class="theme" type="button">深色模式</button></div></header>
 <nav>
 <button class="on" data-t="t0">00 故事梗概</button><button data-t="t1">01 剧本</button><button data-t="t2">02 分镜脚本</button>
 <button data-t="t3">03 Moss资产图</button><button data-t="t4">04 H3Image资产图</button><button data-t="t5">05 Qwen资产图</button>
@@ -298,7 +320,7 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 <div id="t4" class="tab"><div class="note">MiniMax H3 Image 规范：描述整张图，逐元素写位置（左侧/右侧/正中/上排/下排），末尾附简短排除清单（无多余人物/手指/边框）。外观事实与 03/05 完全一致。</div>{''.join(asset_cards['h3image'])}</div>
 <div id="t5" class="tab"><div class="note">Qwen Image 2.1 规范：画种定调句 + 主体细节 + 环境 + 光线镜头 + 末尾一行描述性风格标签；比例不写正文、禁评分型标签。外观事实与 03/04 完全一致。</div>{''.join(asset_cards['qwen'])}</div>
 <div id="t6" class="tab"><div class="note">Qwen3-TTS VoiceDesign 音色描述：基础音色, 音色质感, 情感状态, 风格场景, 自定义描述.。生成的 wav 作 H3 参考音频，仅取声音、不驱动台词与口型。</div>{''.join(voice_cards)}</div>
-<div id="t7" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.4MP = 864×480）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。</div>{''.join(h3_cards)}</div>
+<div id="t7" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率 / 段间引导」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.4MP = 864×480；段间引导 {len(GUIDE_OPTIONS)} 档 {'/'.join(str(g)+'帧' for g in GUIDE_OPTIONS)}，默认 {DEFAULT_GUIDE} 帧，<b>仅作用于需要引导的段</b>（段级 continuityFromPrev=true，换人/换场/首镜为 0 帧独立镜），不改动哪些段需要引导）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。<br><b>分段续写时间轴（v1.6.58）</b>：每段卡片头列出「有效新增 / Guide 起点（帧数/fps）」；非末段末尾留可稳定延续的 Guide 尾镜，下段 [Shot 1] 逐项复现上段身份/站位/姿势/表情/视线/动作相位/道具/机位/灯光颜色/声音相位后再展开新剧情，首帧之后才进新内容。</div>{''.join(h3_cards)}</div>
 </main>
 <script>
 const P={payload};

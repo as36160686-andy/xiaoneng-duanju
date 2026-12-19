@@ -1,5 +1,7 @@
 # 小能短剧 · xiaoneng-duanju
 
+[English](README_EN.md)
+
 把小说 / 剧本改编成可直接投喂 **MiniMax H3 V8 Ref2VA** 的短剧提示词包，交付一个可双击打开的**单文件离线 HTML 工作台**，并可一键导出能直接导入 ComfyUI 导演台的 `.mmxpack.zip`。
 
 > **配套导演台：V9.0（插件版本 0.9.0）** — https://github.com/as36160686-andy/ComfyUI-MiniMaxH3-TimelineDirector

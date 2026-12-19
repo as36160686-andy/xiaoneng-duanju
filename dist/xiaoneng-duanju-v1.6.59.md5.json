@@ -2,7 +2,8 @@
   "version": "v1.6.59",
   "files": {
     ".gitignore": "4175771514f47e6c3db13a48ff8d4fa1",
-    "README.md": "4be49082b4100015075d6ec5f3b47c03",
+    "README_EN.md": "6b0841e5213af00e3778584193ff273b",
+    "README.md": "43f24a97f6e992d222f69d34059f21f5",
     "SKILL.md": "c326e781b59b612204fcbec4871609b7",
     "assets/project_template/asset_fourview.py": "b8876f747736152046d5fc739967ff29",
     "assets/project_template/asset_observer.py": "9775e9be953ba3dafaf1967089842962",

@@ -483,6 +483,14 @@ def style_line(s=None):
 # 关键：用正向陈述「头肩完整入画、面部朝镜头」融入画面，禁「不裁切/不切头」否定词
 # （否定词被 H3 语义模型执行差，反而把「裁切/半身」激活成画面指令）。
 _FACE_LOCK = "人物头肩与面部完整入画、脸正对镜头"
+# v1.6.56：远景/中远景是「全身入画、人物在场景中占比小」，再写「头肩与面部完整入画」
+# 会让同一句里全身与头肩并存。宽景只锁「全身入画 + 面部朝镜头方向可辨」。
+_FACE_LOCK_WIDE = "人物全身入画、面部朝向镜头方向可辨"
+_WIDE_FRAMING = ('远景', '中远景')
+# v1.6.56：视线已落在画内对话者时禁补「抬眼看镜头」，否则书生既看向青狐又看镜头。
+_EYELINE_TO_PARTNER = ('看向对方', '落在对方', '停在对方', '望向对方',
+                       '脸上', '看向书生', '看向青狐', '停在书生', '停在青狐',
+                       '落在书生', '落在青狐')
 _LOW_HEAD = ('低头', '垂眸', '垂下', '避开前方', '低垂', '俯身')
 
 
@@ -494,13 +502,16 @@ def framing_of(cam, sh):
     field = ' '.join(str(sh.get(k) or '') for k in ('frame', 'eyes', 'expression', 'action'))
     if '特写' in str(cam) and any(w in field for w in ('绣鞋', '瞳孔', '握紧', '鸟喙', '鞋尖')):
         return cam
-    if _FACE_LOCK in cam:
+    if _FACE_LOCK in cam or _FACE_LOCK_WIDE in cam:
         return cam
-    if any(w in field for w in ('脸完整入画', '抬眼直视镜头')):
+    if any(w in field for w in ('脸完整入画', '侧脸完整入画', '抬眼直视镜头')):
         return cam
-    out = f"{_FACE_LOCK}；{cam}"
+    wide = any(w in str(cam) for w in _WIDE_FRAMING)
+    out = f"{_FACE_LOCK_WIDE if wide else _FACE_LOCK}；{cam}"
     eyes = str(sh.get('eyes') or '')
-    if any(w in eyes for w in ('垂下', '避开前方', '低头伏案', '垂眸不语')):
+    looking_at_partner = any(w in (eyes + ' ' + field) for w in _EYELINE_TO_PARTNER)
+    if (not wide and not looking_at_partner
+            and any(w in eyes for w in ('垂下', '避开前方', '低头伏案', '垂眸不语'))):
         out = f"先低头垂眸、随即抬眼看镜头，{out}"
     return out
 
@@ -521,6 +532,39 @@ def _first_frame_mode():
     插件段间引导新增 1 帧档（continuityOverlapFrames=1 → is_first_frame_mode）。
     老项目无 FIRST_FRAME_MODE 时按 GUIDE_FRAMES==1 推断，向后兼容。"""
     return bool(getattr(D, 'FIRST_FRAME_MODE', getattr(D, 'GUIDE_FRAMES', 0) == 1))
+
+
+# ---------- v1.6.57 分段续写时间轴（来源：TimelineDirector 分段提示词 Agent 规范）----------
+def segment_timeline(s):
+    """按参考项目「时间参数先行」规则，从 data.py 四参数派生本段时间轴。
+    纯函数、无副作用，供 build 注入正文与 validate 独立对账（两边共用同一算法，
+    但 validate 会用规则原文重算，不直接信本函数结果）。
+
+    返回 dict：
+      segment_duration_seconds  本段生成时长（整数秒 4–10）
+      actual_overlap_frames     向下一段传递的首帧锚定/Latent Guide 帧数
+      fps                       帧率
+      overlap_seconds           actual_overlap_frames / fps
+      overlap_start             duration - overlap_seconds（上段 Guide 尾镜起点）
+      overlap_end               duration
+      new_content_seconds       第二段起真正的新剧情容量（首段=完整时长）
+      is_last                   是否最后一段（末段不强制预留 Guide）
+    """
+    frames, sec, tc, fps, audio_sec, margin, repro_sec = _guide_cfg()
+    dur = float(s.get('dur') or getattr(D, 'DUR', 4))
+    ov_sec = float(frames) / float(fps) if frames else 0.0
+    shots = getattr(D, 'SHOTS', []) or []
+    is_last = bool(shots) and s.get('no', 1) == shots[-1].get('no')
+    return {
+        'segment_duration_seconds': dur,
+        'actual_overlap_frames': frames,
+        'fps': fps,
+        'overlap_seconds': round(ov_sec, 6),
+        'overlap_start': round(max(0.0, dur - ov_sec), 6),
+        'overlap_end': dur,
+        'new_content_seconds': round(dur if s.get('no', 1) <= 1 else max(0.0, dur - ov_sec), 6),
+        'is_last': is_last,
+    }
 
 
 def _is_scenery(s):
@@ -556,6 +600,11 @@ def guide_head(s):
     prev_who = ("、".join(
         f"<Subject {c}>（{D.ASSETS[c]['name']}）" if c in here else D.ASSETS[c]['name']
         for c in prev_roles) if prev_roles else "画面中人物与景物")
+    # v1.6.57 逐项复现清单（参考项目 1.3）：上段 Guide 与下段 [Shot 1] 必须在
+    # 人物身份/站位/姿势/表情/视线/动作相位/场景道具/摄像机/灯光颜色/声音相位上一致。
+    # 注意：清单只列「视觉/声音状态」名词，禁任何说话语义词（否则 H3 自编台词）。
+    _repro = ("站位/姿势/手部状态/头部角度/视线/朝向/表情情绪/动作相位/"
+              "构图/景别/机位方向/灯光方向与颜色/道具位置与状态/声音相位")
     if _first_frame_mode():
         # v1.6.55：空镜段开引导时，上一段尾帧带人物——首帧承接后镜头沿视线移向空镜主体、
         # 人物自然退出画面（这正是「由人物切到窗/灯」的镜头意图），避免把人物钉在纯空镜开头。
@@ -566,14 +615,14 @@ def guide_head(s):
             move = (f"镜头沿{_who}的视线方向平稳移向{focus}、{_who}自然退出画面" if (focus and _who)
                     else "镜头平稳移向本段空镜主体、画面中人物自然退出")
             return (f"[Shot 1] 于 00:00.000 起：首帧承接上一段最后一帧（{_who or '画面中人物'}仍在画面中），"
-                    f"构图/灯光方向/颜色与上一段末帧自然连续；随后{move}，"
+                    f"{_repro}与上一段末帧逐项一致、自然连续；随后{move}，"
                     f"转为无人物空镜并在本段内展开下述景物变化。\n")
         return (f"[Shot 1] 于 00:00.000 起：首帧承接上一段最后一帧，"
-                f"{prev_who}的站位/姿态/表情/视线/朝向/构图/灯光方向/颜色/道具位置"
-                f"与上一段末帧自然连续，随后在本段内展开下述动作。\n")
+                f"{prev_who}的{_repro}"
+                f"与上一段末帧逐项一致、自然连续，随后在本段内展开下述动作。\n")
     cam = perf(prev)[4]
     return (f"[Shot 1] 于 00:00.000–{tc}（共 {repro_sec} 秒）是上一段末尾的静止画面复现："
-            f"{prev_who}的站位/姿态/表情/视线/朝向/构图/灯光方向/颜色/道具位置"
+            f"{prev_who}的{_repro}"
             f"与上一段最后一帧完全一致（上一段景别机位：{cam}），"
             f"画面像定格照片一样安静，只有自然光与静止的陈设。\n")
 
@@ -662,17 +711,30 @@ def h3_prompt(s):
         act_label = "一镜内连续完成多段动作" if s.get('merged') else "一镜一完整动作"
         act = s['action']
     frames, sec, tc, _, audio_sec, margin, repro_sec = _guide_cfg()
+    # v1.6.57 分段续写：summary 保留既有任务类型前缀字符串（validate 逐字门锚点不变），
+    # 仅在句尾追加「有效新增时长」与音频关系说明，不引入官方英文正文（本 skill 中文口径）。
+    _seg = segment_timeline(s)
+    _audio_rel = ("；参考音频仅取声音特征" if any(
+        D.ASSETS[n].get('type') == '角色' for n in refs) else "")
     if shot_guide(s):
         summary = (f"[video continuation + reference generation] {ctext} 于{scene_of(s)}，"
-                   f"{s['dur']} 秒，{e}；首帧承接上一段尾帧。")
+                   f"{s['dur']} 秒，{e}；首帧承接上一段尾帧，"
+                   f"本段有效新增约 {_seg['new_content_seconds']:g} 秒{_audio_rel}。")
     else:
-        summary = f"[reference generation] {ctext} 于{scene_of(s)}，{s['dur']} 秒，{e}。"
+        summary = f"[reference generation] {ctext} 于{scene_of(s)}，{s['dur']} 秒，{e}。{_audio_rel[1:] if _audio_rel else ''}"
 
     # ③ retention_analysis（v1.6.43：泛指保留锚，不再列具体外观标志物）
     # 外观全由参考图承载，H3 官方 fully_preserved 只需声明「保留」，具体长相看图即可；
     # 写具体标志物既冗余又可能与参考图冲突（如文字写六指、图里是五指）。
     rets = [f"<Subject {n}>（出现于 [Shot 1] 至 [Shot 1]）：fully_preserved - 参考图外观全程保留。"
             for n in refs]
+    # v1.6.57 分段续写：官方 ref-en 音频枚举（fully_copy/partially_copy/reference/weak_reference）
+    # 本 skill 参考音频一律「仅作为声音参考」→ reference。多 shot 段按实际 shot 数标注出现区间。
+    _nsp = len(s.get('_shots') or [s])
+    _ret_shots = f"[Shot 1] 至 [Shot {_nsp}]" if _nsp > 1 else "[Shot 1]"
+    for _an in sorted({n + 1 for n in refs if D.ASSETS[n].get('type') == '角色'} |
+                      ({audio_n + 1} if audio_n is not None else set())):
+        rets.append(f"<audio {_an}>（出现于 {_ret_shots}）：reference - 仅作为声音参考，不复制原声音内容。")
 
     def _tc(x):
         x = max(0.0, float(x)); return f"00:{int(x):02d}.{int(round((x % 1) * 1000)):03d}"
@@ -744,6 +806,9 @@ def h3_prompt(s):
                 others = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles_here)
                 pre += f"画面中的{others}保持闭口，只做倾听反应；"
             return pre + f"{name}：<d>[Chinese] {line}</d>"
+        # v1.6.56：无人物空镜写「人物保持闭口」语义矛盾（画面根本没有人物）。
+        if not roles_here and '无视线' in str(sh.get('eyes') or ''):
+            return "画面无人物开口，不做口型动作。"
         return "口型锁定：画面中人物保持闭口，不做说话或口型动作。"
 
     def _speech_window(sh, is_last, start_sec, dur_sec):
@@ -861,8 +926,12 @@ def h3_prompt(s):
         if pid in getattr(D, 'PROP_SOUND', {}):
             sound += "、" + D.PROP_SOUND[pid]
     if shot_guide(s) and _first_frame_mode():
-        sound = (f"{sound}；"
-                 f"本段末 {sec} 秒只余环境底噪平稳延续，供下一段取本段尾帧作首帧锚定时衔接。")
+        # v1.6.57 跨段音频连续性（参考规范第 8 节）：重叠区环境声/动作声/音乐相位连续，
+        # 新声音在首帧之后自然进入；禁重复上段已说完内容 → 用「不重启既有声音状态」纯状态词。
+        sound = (f"00:00.000 起承接上一段末尾的环境声、动作声与配乐相位，"
+                 f"与上一段末帧自然连续、不重启既有声音状态；"
+                 f"{sound}；"
+                 f"本段末 {sec} 秒只余环境底噪与配乐相位平稳延续，供下一段取本段尾帧作首帧锚定时衔接。")
     elif shot_guide(s):
         sound = (f"00:00.000–{tc} 环境底噪与上一段无缝延续；"
                  f"{tc} 后{sound}；"
@@ -925,9 +994,19 @@ def build_h3():
               "真实写实底、同场景禁推拉、换场推拉 ≤15% 的硬门不受影响。", ""]
         if ov.get('ai'):
             L += [f"> **生成流程偏向**：{ov['ai']}", ""]
+    L += ["> **分段续写时间轴（v1.6.57，见 `references/segment-continuation.md`）**："
+          "每段写作前先定 `segment_duration_seconds`（本段时长）/ `actual_overlap_frames`（GUIDE_FRAMES）/ "
+          "`fps` / `segment_count` 四参数，再派生 `overlap_seconds=frames/fps`、"
+          "`overlap_start=duration-overlap_seconds`、`new_content_seconds=duration-overlap_seconds`（首段=完整时长）。"
+          "非末段末尾是「可稳定延续、可独立描述」的 Guide 尾镜；下一段 `[Shot 1]` 逐项复现上段 Guide 的"
+          "身份/站位/姿势/表情/视线/动作相位/道具/机位/灯光颜色/声音相位，首帧之后才展开新剧情。"
+          "参数缺失先向用户确认，不猜测。", ""]
     for s in D.SHOTS:
+        _tl = segment_timeline(s)
         L += [f"## {s['code']} · 第{s['ep']}集 · {scene_of(s)}", "",
-              f"**参考资产**：{'、'.join(D.ASSETS[n]['name'] for n in ref_assets_of(s))}｜**时长**：{s['dur']}s", "",
+              f"**参考资产**：{'、'.join(D.ASSETS[n]['name'] for n in ref_assets_of(s))}｜**时长**：{_tl['segment_duration_seconds']:g}s"
+              f"｜**有效新增**：{_tl['new_content_seconds']:g}s｜**Guide 起点**：{_tl['overlap_start']:g}s"
+              f"（{_tl['actual_overlap_frames']}帧/{_tl['fps']}fps）", "",
               "```text", h3_prompt(s), "```", ""]
     p = w("07_H3视频提示词.md", "\n".join(L))
     d = os.path.join(ROOT, "逐镜投喂")

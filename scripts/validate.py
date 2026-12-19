@@ -14,6 +14,7 @@ from build import (ROOT, h3_prompt, voice_prompt, ref_assets_of,
                    _SCENE_STRONG_DECOR, _SCENE_DECOR_WORDS, _DECOR_TAILS,
                    _LIGHT_MOTION, _RELATION_ACTS, strip_scene_decor, framing_of)
 from director_pack import (ASPECTS, MP_OPTIONS, DEFAULT_ASPECT,
+                           GUIDE_OPTIONS, DEFAULT_GUIDE,
                            OFFICIAL_16_9_MP_OUTPUTS, resolution_from_selector,
                            _slots_from_prompt, asset_image_map, audio_asset_map)
 from shot_merge import can_merge, is_push_camera, adjacent_unmerged_pairs
@@ -46,6 +47,31 @@ def check():
     # 引导是否真的生效：只看逐镜开关，不只看 GUIDE_FRAMES 档位
     _gf = getattr(D, 'shot_guide', None)
     guided_any = any(bool(_gf(s)) for s in D.SHOTS) if _gf else False
+
+    # ★ v1.6.57 分段续写时间轴门（来源：TimelineDirector 分段 Agent 规范 §1.1–1.4）：
+    #   四参数先行 + overlap_seconds/overlap_start/new_content 按规则原文独立重算，
+    #   不调用 build.segment_timeline（防生成链与校验共用函数导致规则错也一起错）。
+    _fps = getattr(D, 'FPS', 24)
+    _frames = getattr(D, 'GUIDE_FRAMES', 0)
+    if not _fps or _fps <= 0:
+        errs.append(('分段时间轴', f'FPS 非法：{_fps}（须正数）'))
+    if _frames and _frames not in (1, 5, 22, 39, 56):
+        errs.append(('分段时间轴', f'GUIDE_FRAMES={_frames} 非法（应 1/5/22/39/56 或 0）'))
+    for _i, _s in enumerate(D.SHOTS):
+        _dur = float(_s.get('dur') or getattr(D, 'DUR', 4))
+        if _dur < 4 or _dur > 10 or abs(_dur - round(_dur)) > 1e-9:
+            errs.append((_s['code'], f'分段时长 {_dur}s 非整数 4–10s（H3 工作流只收整数秒）'))
+        if _frames:
+            _ov = _frames / float(_fps)
+            _ovs = round(_dur - _ov, 6)
+            if _ovs < 0:
+                errs.append((_s['code'], f'段长 {_dur}s < overlap_seconds {_ov:.3f}s → Guide 尾镜无空间'))
+            # 有效新增时长：首段=完整时长，后续段=duration-overlap；用于剧情密度门。
+            _new = _dur if _i == 0 else round(_dur - _ov, 6)
+            _talk = str(_s.get('line') or '')
+            if _talk and len(_talk) > (_new * 6):
+                errs.append((_s['code'], f'剧情密度超标：有效新增 {_new:.3f}s 容不下 {len(_talk)} 字台词'
+                              '（>6字/秒，收窄到一个核心事件或拆镜）'))
 
     # v1.6.55 独立规则门：不调用 D.shot_guide，按规则原文独立算一遍期望值再逐段对账。
     # 防止「生成链与校验器共用同一函数→规则写错却一起错」的假通过。
@@ -253,7 +279,9 @@ def check():
         if any(w in t for w in _NEG_FRAMING):
             errs.append((s['code'], '残留负向取景句 → H3 反向激活裁切，改正向「头肩完整入画」'))
         _FACE_OK = ('头肩与面部完整入画', '脸完整入画', '抬眼直视镜头',
-                    '脸正对镜头', '面部完整', '脸完整')
+                    '脸正对镜头', '面部完整', '脸完整',
+                    # v1.6.56：远景/中远景是全身入画，锁脸走宽景句而非头肩句
+                    '人物全身入画', '面部朝向镜头方向可辨')
         if _seg_roles:
             _local_closeup = ('特写' in t and any(w in t for w in ('绣鞋', '瞳孔', '握紧', '鸟喙')))
             if not _local_closeup and not any(w in t for w in _FACE_OK):
@@ -357,6 +385,23 @@ def check():
             errs.append((s['code'], f'retention号 {rets} != 资产图全局号 {slots}'))
         if 'fully_preserved' not in ret_block:
             errs.append((s['code'], 'retention 缺 fully_preserved'))
+        # ★v1.6.57 音频关系行门（官方 ref-en §4.2）：本镜实际启用的每个参考音频
+        #   须在 retention 用音频枚举单独一行；本 skill 一律 reference（仅作声音参考）。
+        _want_audio = {n + 1 for n in slots if D.ASSETS[n].get('type') == '角色'}
+        _vd = getattr(D, 'VOICE_DESC', {})
+        _fk = free_speaker_key()
+        _an = (s['speaker'] if s['speaker'] in _vd else
+               _fk if s['line'] and _fk is not None else
+               next((c for c in (s.get('chars') or []) if c in _vd), None))
+        if _an is not None:
+            _want_audio.add(_an + 1)
+        _got_audio_ret = {int(x) for x in re.findall(r'<audio (\d+)>（出现于', ret_block)}
+        if _got_audio_ret != _want_audio:
+            errs.append((s['code'], f'retention 音频行 {sorted(_got_audio_ret)} != 本镜启用音频 {sorted(_want_audio)}'
+                          '（须每个音频一行、reference 枚举）'))
+        for _ln in ret_block.strip().split('\n'):
+            if re.match(r'<audio \d+>', _ln) and 'reference -' not in _ln:
+                errs.append((s['code'], f'retention 音频枚举非法（应 reference）：{_ln[:40]}'))
         for mm in re.finditer(r'<Subject (\d+)>（S(\d+)）', t):
             if mm.group(1) != mm.group(2):
                 errs.append((s['code'], '(S)错位 ' + mm.group(0)))
@@ -423,7 +468,15 @@ def check():
                         if f"<Subject {loc[c]}>（{D.ASSETS[c]['name']}）" not in t or '保持闭口' not in t:
                             errs.append((s['code'], '未锁另一人 ' + D.ASSETS[c]['name']))
         else:
-            if '保持闭口，不做说话或口型动作' not in t:
+            # v1.6.56：无人物空镜写「人物保持闭口」语义矛盾（画面无人物可闭口）。
+            _empty_here = (not (s.get('chars') or [])
+                           and '无视线' in str(s.get('eyes') or ''))
+            if _empty_here:
+                if '无人物开口' not in t:
+                    errs.append((s['code'], '无人物空镜缺「无人物开口」声明'))
+                if '保持闭口，不做说话或口型动作' in t:
+                    errs.append((s['code'], '无人物空镜残留「人物保持闭口」→ 语义矛盾'))
+            elif '保持闭口，不做说话或口型动作' not in t:
                 errs.append((s['code'], '无台词镜缺闭口锁'))
 
         # 4d) 风格参数按镜型匹配门（v1.6.17）：不得一股脑把同一套参数塞进所有镜
@@ -476,6 +529,20 @@ def check():
                     errs.append((s['code'], '非首段缺续接前缀'))
                 sum_block = t.split('summary:')[1].split('retention_analysis:')[0]
                 detail = t.split('detailed_description:')[1].split('overall_soundscape:')[0]
+                # ★v1.6.57 逐项复现清单门（参考规范 §1.3）：Guide 承接区须逐项覆盖
+                #   身份/站位/姿势/表情/视线/动作相位/构图/机位/灯光颜色/道具/声音相位；
+                #   用规则原文重算，不调用 build.guide_head。清单用「/」分隔，逐项核对 token。
+                _repro_tokens = ('站位', '姿势', '表情', '视线', '动作相位', '构图',
+                                 '灯光', '道具', '声音相位')
+                _anchor_zone = (detail.split('首帧承接上一段最后一帧')[1].split('随后')[0]
+                                if '首帧承接上一段最后一帧' in detail
+                                else detail.split('静止画面复现区')[1].split(f'From {tc}')[0]
+                                if '静止画面复现区' in detail else '')
+                if _anchor_zone:
+                    _miss = [k for k in _repro_tokens if k not in _anchor_zone]
+                    if _miss:
+                        errs.append((s['code'], f'Guide 承接区缺逐项复现要素 {_miss}'
+                                      '（身份/站位/姿势/表情/视线/动作相位/构图/机位/灯光颜色/道具/声音相位）'))
                 if first_frame_mode:
                     # v7/1 帧首帧锚定：段首声明「首帧承接上一段末帧」，无复现区、无 From 切点。
                     if '首帧承接上一段最后一帧' not in detail:
@@ -716,6 +783,29 @@ def check():
             _d = FD.direction(s, i, D.SHOTS, D, shot_style_type(s))
             if FD.board_text(_d).strip() not in _board:
                 errs.append((s['code'], '分镜脚本缺导演阐述 board_text（逐字对账）'))
+            # v1.6.56 空镜材质门（独立重算，不复用 FD 的选型函数）：
+            # 火焰/灯花靠灯芯形变与热气，不是悬挂板面；套「吊挂/板面/绕轴/摆幅」即 FAIL。
+            if _d.get('empty'):
+                _focus = (getattr(D, 'SCENERY_FOCUS', {}) or {}).get(s.get('no'), '')
+                _sub_text = str(_focus) + str(s.get('frame') or '') + str(s.get('action') or '')
+                if any(k in _sub_text for k in ('灯花', '火焰', '烛火', '焰', '火苗', '灯焰', '灯芯', '烛芯')):
+                    if any(w in FD.board_text(_d) for w in ('吊挂', '板面', '绕轴', '摆幅')):
+                        errs.append((s['code'], '火焰空镜套用机械悬挂受力（吊挂/板面/绕轴/摆幅）'))
+                # 单焦点门：特写只容得下一个焦点主体，不得让远景窗纸竹影同时动作。
+                if '特写' in str(s.get('frame') or ''):
+                    _field = str(s.get('frame') or '') + str(s.get('action') or '')
+                    if re.search(r'(窗纸|竹影|窗格|窗外)[^，。；]{0,12}(晃|摇|动|掀)', _field):
+                        errs.append((s['code'], '特写空镜让远景窗纸竹影同时动作 → 单焦点失效'))
+            # v1.6.56 景别-锁脸一致门 + 视线方向门：读逐镜 txt 产物核对。
+            _tp = os.path.join(txt_dir, s['code'] + '.txt')
+            _t = io.open(_tp, encoding='utf-8').read() if os.path.exists(_tp) else ''
+            if any(w in (str(s.get('camera') or '') + str(s.get('frame') or ''))
+                   for w in ('远景', '中远景')) and '人物头肩与面部完整入画' in _t:
+                errs.append((s['code'], '远景/中远景却写「头肩与面部完整入画」→ 景别自相矛盾'))
+            if (any(w in str(s.get('eyes') or '') for w in
+                    ('看向对方', '落在对方', '停在对方', '望向对方', '脸上'))
+                    and '抬眼看镜头' in _t):
+                errs.append((s['code'], '视线朝画内对话者却写「抬眼看镜头」→ 视线方向矛盾'))
 
     # 7) 时长账：单镜口型上限 26 字；合并镜（一镜到底多句）上限 40 字（用户裁定 2026-11-30 晚）
     over = [(s['code'], s['chars_line']) for s in D.SHOTS
@@ -743,6 +833,24 @@ def check():
         errs.append(('穿插', f'{a["code"]}+{b["code"]} 相邻同场景同人物且合并不掉'
                              f'（{a["dur"]}+{b["dur"]}s），须穿插换人/换场镜，'
                              f'或在 data.py INTERLEAVE_EXEMPT 登记台词逻辑豁免理由'))
+
+    # 7b-3) 空间站位连续性门（v1.6.56，规则级）：
+    #  ① 人物「已不见/消失/凭空出现」必须给方向锚（窗/门/退/离/转身/走近），否则空间跳变；
+    #  ② 同场景相邻段从「面向窗外/背身离案」翻到「隔案相对」必须有回身承接动作。
+    for s in D.SHOTS:
+        _body = str(s.get('frame') or '') + str(s.get('action') or '')
+        if any(w in _body for w in ('已不见', '不见了', '消失了', '凭空出现', '突然出现')):
+            if not any(w in _body for w in ('窗', '门', '退', '离', '转身', '走出', '走近', '自', '从')):
+                errs.append((s['code'], '人物出现/消失无方向锚（窗/门/退/离/转身）→ 空间跳变'))
+    for a, b in zip(D.SHOTS, D.SHOTS[1:]):
+        if a.get('scene') != b.get('scene'):
+            continue
+        _fa = str(a.get('frame') or '') + str(a.get('action') or '')
+        _fb = str(b.get('frame') or '') + str(b.get('action') or '')
+        if (any(w in _fa for w in ('面向窗外', '背向镜头', '侧身背', '起身离案'))
+                and any(w in _fb for w in ('隔案相对', '相对而坐', '案前相对'))
+                and not any(w in _fb for w in ('回身', '转身', '走回', '回到案', '自窗前', '走近'))):
+            errs.append((b['code'], '上段面向窗外/离案、本段隔案相对，缺回身承接 → 站位跳变'))
 
     # 7c) 镜头语言门：同场景禁推拉、换场推拉 ≤15%、景别覆盖 ≥4 类、frame 首段与 camera 对齐
     LEVELS = ['特写', '中远景', '远景', '中景', '中近景', '近景']
@@ -823,6 +931,13 @@ def check():
                       if x['p'] != tbl.get(x['t'].split(' · ')[0], '').rstrip('\n')]
             if unsync:
                 errs.append(('HTML', f'H3不同步 {len(unsync)}: {unsync[:3]}'))
+            # v1.6.58 看板 6i 时间轴门：07 卡片头 meta 须含有效新增/Guide 起点，t7 说明须含分段续写时间轴。
+            for x in h3:
+                for _needle in ('有效新增', 'Guide 起点', '帧/', 'fps'):
+                    if _needle not in x['m']:
+                        errs.append(('HTML', f'{x["t"]} 卡片头缺 6i 元信息「{_needle}」'))
+            if '分段续写时间轴' not in h:
+                errs.append(('HTML', 't7 说明缺「分段续写时间轴」（v1.6.58）'))
             # 固定导航 + 仅内容滚动（用户裁定 2026-11-30，SKILL.md §3.1 第8条）
             for needle, msg in (
                 ('html,body{height:100%}', '缺 html,body 高度 100%'),
@@ -860,6 +975,7 @@ def check():
             for needle, msg in (
                 ('id="aspectSel"', '缺画面比例下拉'),
                 ('id="mpSel"', '缺分辨率下拉'),
+                ('id="guideSel"', '缺段间引导帧数下拉'),
                 ("const PACK_FILES_B64='", '缺导演包文件源 base64（无法动态重建）'),
                 ('function resolutionFor(', '缺 ResolutionSelector 宽高算法'),
                 ('function makeZip(', '缺浏览器端 zip 重建器'),
@@ -867,6 +983,8 @@ def check():
                 ('o.output.megapixels=mp', '导出未写 megapixels'),
                 ('o.output.multiple=32', '导出未写 32 倍数'),
                 ("['pack.json','timeline.json']", '导出未同步 patch pack.json/timeline.json'),
+                ('o.output.continuityOverlapFrames=gd', '导出未写段间引导帧数档'),
+                ('const gd=parseInt(document.getElementById(\'guideSel\').value,10)', '导出未读取段间引导下拉值'),
             ):
                 if needle not in h:
                     errs.append(('HTML', f'档位门：{msg}'))
@@ -876,6 +994,17 @@ def check():
             for m in MP_OPTIONS:
                 if f'<option value="{m:g}"' not in h:
                     errs.append(('HTML', f'分辨率缺选项 {m:g} MP'))
+            # 段间引导帧数门：1/22/39 三档、默认 39 帧选中；内嵌包按默认档生成。
+            for g in GUIDE_OPTIONS:
+                if f'<option value="{g}"' not in h:
+                    errs.append(('HTML', f'段间引导缺选项 {g} 帧'))
+            if f'<option value="{DEFAULT_GUIDE}" selected>{DEFAULT_GUIDE} 帧</option>' not in h:
+                errs.append(('HTML', f'段间引导默认档应为 {DEFAULT_GUIDE} 帧并选中'))
+            if f'const DEF_GUIDE={DEFAULT_GUIDE};' not in h:
+                errs.append(('HTML', f'DEF_GUIDE 常量应为 {DEFAULT_GUIDE}'))
+            # 引导帧数只改全局帧数、不改段级 continuityFromPrev（仅引导段生效）。
+            if 'o.output.continuityEnabled=(o.output.continuityEnabled&&gd>0)' not in h:
+                errs.append(('HTML', '导出未同步 continuityEnabled 与引导档'))
             # 官方 16:9 分辨率表逐档对账（14 档），档位缺漏或公式漂移一律 FAIL
             if len(MP_OPTIONS) != len(OFFICIAL_16_9_MP_OUTPUTS) or \
                     set(MP_OPTIONS) != {row[0] for row in OFFICIAL_16_9_MP_OUTPUTS}:
@@ -968,6 +1097,12 @@ def check():
                                 errs.append(('导演包', '引导全局关闭但 continuityOverlapFrames != 0'))
                             if any(sg.get('continuityFromPrev') is not False for sg in tl.get('segments') or []):
                                 errs.append(('导演包', '引导全局关闭但仍有段 continuityFromPrev=true'))
+                        else:
+                            # 内嵌包按看板默认引导档生成；切档由浏览器端改写，段级标记不动。
+                            if (meta.get('output') or {}).get('continuityOverlapFrames') != DEFAULT_GUIDE:
+                                errs.append(('导演包', f'内嵌包引导帧数应为默认档 {DEFAULT_GUIDE}'))
+                            if (tl.get('output') or {}).get('continuityOverlapFrames') != DEFAULT_GUIDE:
+                                errs.append(('导演包', f'时间轴引导帧数应为默认档 {DEFAULT_GUIDE}'))
                         if len(tl.get('segments') or []) != len(D.SHOTS):
                             errs.append(('导演包', f'时间轴 {len(tl.get("segments") or [])} 镜 != {len(D.SHOTS)}'))
                         for i, s in enumerate(D.SHOTS, 1):

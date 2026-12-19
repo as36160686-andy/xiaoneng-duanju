@@ -69,6 +69,11 @@ OFFICIAL_16_9_MP_OUTPUTS = (
 )
 DEFAULT_ASPECT = '16:9 (宽屏)'
 DEFAULT_MP = 0.4
+# 段间引导帧数档位（全局档，timeline.output.continuityOverlapFrames）。
+# 仅作用于段级 continuityFromPrev=true（需要引导）的段；其余段保持 0 帧独立镜。
+# 1=首帧锚定、22/39=motion context（均为 H3 合法 5+17n 或首帧档）。
+GUIDE_OPTIONS = [1, 22, 39]
+DEFAULT_GUIDE = 39
 CANVAS_MULTIPLE = 32
 MINIMAX_CANVAS_MULTIPLE = 32
 

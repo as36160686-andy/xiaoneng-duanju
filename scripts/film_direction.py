@@ -89,8 +89,49 @@ EMPTY_BEATS = (('主体静止悬置、天光在表面缓慢移动',
                 '吊点回弹、主体归于静穆只余细响'))
 
 
-def _empty_beats(emotion):
-    """无角色空镜：按情绪关键词选景物运动三拍，保留多样性避免反套模板门。"""
+# v1.6.56：空镜主体材质分类。火焰/灯花靠热气与灯芯形变，不是悬挂板面，
+# 禁「吊挂点受力 / 板面绕轴 / 摆幅收住」这类机械悬挂受力套到火焰上。
+FIRE_WORDS = ('灯花', '火焰', '烛火', '焰', '火苗', '灯焰', '灯芯', '烛芯')
+PAPER_WORDS = ('书', '页', '卷', '纸页')
+HANG_WORDS = ('悬', '吊', '帘', '旗', '幡')
+FIRE_BEATS = ('灯焰先被气流压低、灯芯的白光点聚起',
+              '灯芯爆出一朵灯花、火苗骤然蹿高',
+              '火苗回弹、余焰在灯芯上轻晃后归于稳定')
+PAPER_BEATS = ('风掀动薄页、纸页逐张翻起',
+               '翻起的纸页在空中停住一角',
+               '纸页落回桌面、旁边物件静置不动')
+
+
+def _empty_subject_kind(s, D=None):
+    """空镜主体材质 → fire / paper / wind / hanging / static。
+    SCENERY_FOCUS 登记的镜头移向目标优先于 frame 里的前景道具。"""
+    text = str(s.get('frame') or '') + str(s.get('action') or '')
+    focus = (getattr(D, 'SCENERY_FOCUS', {}) or {}).get(s.get('no')) if D else None
+    if focus:
+        text = str(focus) + text
+    if any(k in text for k in FIRE_WORDS):
+        return 'fire'
+    if any(k in text for k in PAPER_WORDS):
+        return 'paper'
+    if '风' in text:
+        return 'wind'
+    if any(k in text for k in HANG_WORDS):
+        return 'hanging'
+    return 'static'
+
+
+def _empty_beats(emotion, s=None, D=None):
+    """v1.6.56：先按主体材质选景物运动三拍，材质不明才按情绪兜底保留多样性。"""
+    if s is not None:
+        kind = _empty_subject_kind(s, D)
+        if kind == 'fire':
+            return FIRE_BEATS
+        if kind == 'paper':
+            return PAPER_BEATS
+        if kind == 'wind':
+            return EMPTY_BEATS[1]
+        if kind == 'hanging':
+            return EMPTY_BEATS[2]
     text = str(emotion or '')
     if any(k in text for k in ('惊', '异', '突', '骤')):
         return EMPTY_BEATS[1]
@@ -136,7 +177,9 @@ def _camera_plan(s, pf, typ, D):
     elif typ == 'emotion' or s['dur'] >= 8:
         support = '固定机位、画面无抖动'
     elif _is_empty(s, D):
-        support = '固定机位、仅有风致造成的轻微画面变化'
+        support = ('固定机位、仅有灯焰自身形变造成的轻微画面变化'
+                   if _empty_subject_kind(s, D) == 'fire' else
+                   '固定机位、仅有风致造成的轻微画面变化')
     else:
         support = '固定机位、仅呼吸级微幅变化'
     parts = [f'{lens}焦段', height, support]
@@ -144,7 +187,9 @@ def _camera_plan(s, pf, typ, D):
     if m:
         parts.append(f'前景{m.group(1)}虚化遮挡画面一侧')
     if _is_empty(s, D):
-        focus = '焦点落在画面主体上、锁定物件轮廓与边缘'
+        focus = ('焦点落在灯焰轮廓与灯花爆点上、锁定火苗边缘'
+                 if _empty_subject_kind(s, D) == 'fire' else
+                 '焦点落在画面主体上、锁定物件轮廓与边缘')
     else:
         focus = '焦点落在主体手部动作上' if typ == 'action' else '焦点落在主体眼部'
     parts.append(focus)
@@ -200,6 +245,8 @@ def _contact(s, D):
     """物理接触点：动作落在真实物件上，避免人物在虚空里比划的生成感。
     空镜走景物受力分支：风/重力作用在物件上，不写手指、衣袖、身体。"""
     if _is_empty(s, D):
+        if _empty_subject_kind(s, D) == 'fire':
+            return '动作有真实受力：热气上升托起灯焰、灯芯爆出一朵灯花、余焰随气流轻晃后回稳'
         text = str(s.get('frame') or '') + str(s.get('action') or '')
         if any(k in text for k in ('书', '页', '卷')):
             return '动作有真实受力：风掀动薄页、纸页逐张翻起、旁边物件静置不动'
@@ -268,7 +315,9 @@ def _subject_of(s, D):
         return D.ASSETS[sp]['name']
     if roles:
         return D.ASSETS[roles[0]]['name']
-    return '画面主体'
+    # v1.6.56：空镜主体取 SCENERY_FOCUS 登记的目标，不再泛称「画面主体」。
+    focus = (getattr(D, 'SCENERY_FOCUS', {}) or {}).get(s.get('no'))
+    return str(focus) if focus else '画面主体'
 
 
 def direction(s, idx, shots, D, typ='dialogue'):
@@ -283,8 +332,12 @@ def direction(s, idx, shots, D, typ='dialogue'):
     if empty:
         motive = '建立镜头：先把空镜主体与空间立住、让观众看清画面里唯一在动的物件'
         enter = ('本镜起：空镜主体一次交代清楚、给观众进入点' if idx == 0 else
+                 '本镜起：画面空间与灯焰形变关系一次交代清楚、让观众看清本镜唯一在动的灯花'
+                 if _empty_subject_kind(s, D) == 'fire' else
                  '本镜起：画面空间与风致受力关系一次交代清楚、让观众看清本镜唯一在动的物件')
-        leave = ('本镜末：风止后物件停在余振里、光线继续微动、留出空白'
+        leave = ('本镜末：余焰回到灯芯上、光线继续微动、留出空白'
+                 if _empty_subject_kind(s, D) == 'fire' else
+                 '本镜末：风止后物件停在余振里、光线继续微动、留出空白'
                  if '风' in str(s.get('action') or '') else
                  '本镜末：画面停在那个细节上、光线与物件继续微动、留出空白')
     elif idx == 0:
@@ -295,7 +348,7 @@ def direction(s, idx, shots, D, typ='dialogue'):
         motive = '同一场戏转到另一侧：交代另一方听到后的反应'
     else:
         motive = '场景切换承接叙事：用人物动作把上一场的情绪带进新空间'
-    beats = s.get('_beats_override') or (_empty_beats(pf[0]) if empty else _beats(pf[0]))
+    beats = s.get('_beats_override') or (_empty_beats(pf[0], s, D) if empty else _beats(pf[0]))
     if s.get('_motive_override'):
         motive = s['_motive_override']
     if s.get('_enter_override'):
