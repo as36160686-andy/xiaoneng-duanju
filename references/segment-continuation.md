@@ -7,7 +7,7 @@
 > 1. **正文中文**：参考项目要求六段正文英文；本 skill 按用户裁定全中文正文（占位符/字段名/时间码保留英文），校验器按中文逐字门验收。不要把正文改成英文。
 > 2. **六段式 + 全局编号不变**：`subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music` 顺序固定；`<Subject N>`/`<Picture N>`/`<audio N>` 全片全局号，跨镜不重排。
 > 3. **工程规则不外泄**：帧数合法档位、推拉≤15%、图≤9/音频≤3、全局号对齐等属校验门，不写进正文。
-> 4. **本 skill 的时间轴口径**：本 skill 一段 = 一个 H3 生成批次 = 一条完整六段式提示词（4–10s 整数秒）。段内可含多个 `[Shot k]`。这与参考项目「每条提示词对应一次循环、多段用 `--- SEGMENT ---` 分隔」等价——本 skill 用「逐镜 txt + 导演包 timeline」承载多段，不写 `--- SEGMENT ---` 分隔符（那是直接粘到一个节点的格式，不是本 skill 的交付形态）。
+> 4. **本 skill 的时间轴口径**：本 skill 一段 = 一个 H3 生成批次 = 一条完整六段式提示词（4–15s 按剧情动态）。段内可含多个 `[Shot k]`。这与参考项目「每条提示词对应一次循环、多段用 `--- SEGMENT ---` 分隔」等价——本 skill 用「逐镜 txt + 导演包 timeline」承载多段，不写 `--- SEGMENT ---` 分隔符（那是直接粘到一个节点的格式，不是本 skill 的交付形态）。
 
 ## 目录
 
@@ -28,7 +28,7 @@
 
 | 参数 | 含义 | 本 skill 取值 |
 | :--- | :--- | :--- |
-| `segment_duration_seconds` | 本段完整生成时长 | `DUR_BY_NO[镜号]`（整数秒 4–10s） |
+| `segment_duration_seconds` | 本段完整生成时长 | `DUR_BY_NO[镜号]`（4–15s） |
 | `actual_overlap_frames` | 下一段作为首帧锚定/Latent Guide 的帧数 | `D.GUIDE_FRAMES`（默认 1，合法档 1/5/22/39/56） |
 | `fps` | 帧率 | `D.FPS`（默认 24） |
 | `segment_count` | 总段数 | `len(D.SHOTS)` |
@@ -42,7 +42,7 @@ overlap_end     = segment_duration_seconds
 new_content_seconds = segment_duration_seconds - overlap_seconds   # 第二段起真正的新剧情容量
 ```
 
-- **1 帧首帧锚定（默认，`GUIDE_FRAMES=1`）**：`overlap_seconds=1/24≈0.042s`；下一段首帧直接取上一段最后一帧，无静止复现区、无 `From … without a cut` 切点，本段从 `00:00.000` 起即新画面。段尾留 `D.OVERLAP_SEC`（默认 1.0s）闭口定格供下段取尾帧。
+- **交付默认 39 帧**（判定规则不变：同场景、人物连续分镜才开；段级布尔与全局帧数解耦）。历史 1 帧首帧锚定档（`GUIDE_FRAMES=1`）仍可用：`overlap_seconds=1/24≈0.042s`；下一段首帧直接取上一段最后一帧，无静止复现区、无 `From … without a cut` 切点，本段从 `00:00.000` 起即新画面。段尾留 `D.OVERLAP_SEC`（默认 1.0s）闭口定格供下段取尾帧。
 - **旧 22 帧 motion context（`GUIDE_FRAMES=22`）**：`overlap_seconds≈0.917s`；上一段末尾复现区 `[overlap_start, duration]`，下一段 `[Shot 1]` 用 `00:00.000–00:00.917` 复现同一画面，`From 00:00.917, without a cut` 起新剧情。
 - **参数缺失不得猜测**：若写入新项目时未给 `GUIDE_FRAMES` 或时长，先向用户确认，不要用默认值硬写。
 
@@ -108,7 +108,7 @@ Guide 尾镜必须明确写清以下各项（缺项在参考规范里视为不�
 - 相邻段延续同一处境的人物位置、动作因果、情绪强度、未完成目标；无铺垫不得跳到新剧情阶段。
 - 最终段若不再续写，不强制预留 Guide 尾镜；若工作流仍统一输出末尾 `overlap_frames`，则仍需设计稳定独立镜头。
 
-**本 skill 落点**：`SYNOPSIS` 创作初衷锚点 + 立项锁「素材来源/确认策略」控制范围；`validate.py` 时长门卡整数秒 4–10s、台词字数与 `DUR_BY_NO` 一致。
+**本 skill 落点**：`SYNOPSIS` 创作初衷锚点 + 立项锁「素材来源/确认策略」控制范围；`validate.py` 时长门卡 4–15s、台词字数与 `DUR_BY_NO` 一致。
 
 ## 五、六段式的分段增强
 

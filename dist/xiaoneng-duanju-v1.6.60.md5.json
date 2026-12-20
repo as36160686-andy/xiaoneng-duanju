@@ -1,0 +1,31 @@
+{
+  "version": "v1.6.60",
+  "files": {
+    ".gitignore": "4175771514f47e6c3db13a48ff8d4fa1",
+    "README_EN.md": "0058296b0189a37823914a1d256b9221",
+    "README.md": "663708010af7402f925aed2be3ab7783",
+    "SKILL.md": "f6a4ff7c01131db5f31e1d2d75dd3635",
+    "assets/project_template/asset_fourview.py": "b8876f747736152046d5fc739967ff29",
+    "assets/project_template/asset_observer.py": "9775e9be953ba3dafaf1967089842962",
+    "assets/project_template/data.py": "2395be2af8db9ea5a86a0469932872ab",
+    "assets/project_template/perf_data.py": "881cfe9f4a44ded4c7ec79006a9e7f15",
+    "assets/project_template/shot_merge.py": "be0b0192d5783f915e7968682df0c700",
+    "references/directing-techniques.md": "a8f7591a5a428798720fede473cb63d9",
+    "references/director-styles.md": "587c376e027c9a6bcbf933a505efda6a",
+    "references/h3-prompt-guide.md": "009d054244085d15b53c49ce98ccb462",
+    "references/i2va-pipeline.md": "afd27914667110fbf07d879d4746a135",
+    "references/performance-camera.md": "0ec124214f5edd8123c81b83c37ae8d1",
+    "references/pitfalls.md": "1792a2b18ee1ee73675b923f056db492",
+    "references/prompt-formats.md": "5da9eb7a710f46244884152a6605144f",
+    "references/segment-continuation.md": "926fa3ea523a87eb401bf74467bfbeb8",
+    "references/v8-inheritance.md": "910b22887501e5911f0f1d7191b01f31",
+    "scripts/build.py": "ee03816dbf4100c476e0138e284e9b93",
+    "scripts/build_board.py": "12fc88c510f96d64aacf1537cd1add44",
+    "scripts/check_locks.py": "4e71c5501819bbc0a2a2290f44ae0af9",
+    "scripts/director_pack.py": "566b4c023da5ce329139df0824aa25f2",
+    "scripts/film_direction.py": "0c97291ca41e7d47fbe545fa191e1845",
+    "scripts/select_director.py": "9f992f606cbfc94eada0f5a24cd448f0",
+    "scripts/shot_merge.py": "be0b0192d5783f915e7968682df0c700",
+    "scripts/validate.py": "993c89c537349c0a248e92d5706ca8ba"
+  }
+}

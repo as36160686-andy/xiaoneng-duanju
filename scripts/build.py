@@ -258,7 +258,7 @@ def storyboard_rows():
 
 def build_storyboard():
     L = [f"# 《{D.TITLE}》分镜脚本 · 资产图直接参考生视频", "",
-         "> V8 写法：**段（生成单元，4–10s）→ 段内多个 shot（切镜）**。每生成段一条 H3 Ref2VA 提示词，"
+         "> V8 写法：**段（生成单元，4–15s）→ 段内多个 shot（切镜）**。每生成段一条 H3 Ref2VA 提示词，"
          "段内 shot 按剧情切分、各自有景别/画面/动作/台词，切点时刻由累计秒数推导；一段多 shot 时提示词含多个 `[Shot k]`。"
          "相邻同人同场景按「能并则并 → 穿插换人 → 逻辑强绑定登记豁免」处置，避免硬切。", "",
          "| 段号 | 集 | 段时长 | shot数 | 场景 | 在场人物 | 道具 | 段内 shot（切点·画面·台词） |",
@@ -291,8 +291,8 @@ def build_storyboard():
         L += [f"### {s['code']} · {scene_of(s)}｜镜型 {shot_style_type(s)}", "",
               FD.board_text(d), ""]
     L += ["## 时长账", "", f"- 总镜数 {len(D.SHOTS)}｜总时长 {sum(s['dur'] for s in D.SHOTS):.0f}s",
-          "- 单镜按剧情需求 4–10s 整数秒：原始单镜 4–5s（台词 ≤ 22 字舒适、23-26 字偏紧、>26 字须拆镜），同场景连续镜合并可达 8–10s（台词 ≤40 字、一镜到底）；"
-          "同人物同场景连续镜开段间引导（默认 1 帧首帧锚定：下段取上段尾帧作首帧图）保证衔接，换人/换场关引导", ""]
+          "- 单段按剧情动态 4–15s：原始单镜 4–5s（台词 ≤ 22 字舒适、23-26 字偏紧、>26 字须拆镜），同场景连续镜尽量合并成多 shot 段（合计 ≤15s、台词 ≤60 字）；"
+          "同人物同场景连续段开段间引导（交付默认 39 帧；判定规则不变：换人/换场关引导）保证衔接", ""]
     over = [(s['code'], s['chars_line']) for s in D.SHOTS
             if s['chars_line'] > (40 if s.get('merged') else 26)]
     if over:
@@ -377,9 +377,16 @@ def build_voice():
 # ============ 07 H3 视频提示词（V8 Ref2VA 六段式 · 资产图参考生视频） ============
 def ref_assets_of(s):
     """该镜参考资产图：角色(排除混入的道具号) → 场景 → 道具，去重。
-    返回资产图全局号；提示词保留这些全局号，跨镜一致（用户裁定 2026-11-30 晚）。"""
+    返回资产图全局号；提示词保留这些全局号，跨镜一致（用户裁定 2026-11-30 晚）。
+    v1.6.60：多 shot 段段级 chars 仅首镜，参考资产须覆盖段内所有 shot 的角色，
+    否则段内其他说话人无对应资产图槽。生成与校验共用此函数，保证一致。"""
     refs = []
-    for n in s['chars']:
+    _all_chars = list(s['chars'])
+    for _sh in (s.get('_shots') or []):
+        for _c in (_sh.get('chars') or []):
+            if _c not in _all_chars:
+                _all_chars.append(_c)
+    for n in _all_chars:
         if D.ASSETS.get(n, {}).get('type') == '角色' and n not in refs:
             refs.append(n)
     if s['scene'] not in refs:
@@ -387,6 +394,10 @@ def ref_assets_of(s):
     for n in s['props']:
         if D.ASSETS.get(n, {}).get('type') == '道具' and n not in refs:
             refs.append(n)
+    for _sh in (s.get('_shots') or []):
+        for n in (_sh.get('props') or []):
+            if D.ASSETS.get(n, {}).get('type') == '道具' and n not in refs:
+                refs.append(n)
     return refs
 
 
@@ -441,7 +452,7 @@ EMOTION_WORDS = ('情绪顶点', '抉择', '回首', '动容', '落泪', '凝视
 
 def shot_style_type(s):
     """本镜风格档：显式 STYLE_SHOT_TYPE 优先，否则按镜头内容判定。
-    情绪档按内容（emotion/action/frame/micro 强情绪词）判定，不依赖 dur≥8（时长按剧情 4–10s，仍需内容判定）。"""
+    情绪档按内容（emotion/action/frame/micro 强情绪词）判定，不依赖 dur≥8（时长按剧情 4–15s，仍需内容判定）。"""
     table = getattr(D, 'STYLE_SHOT_TYPE', None) or {}
     t = table.get(s.get('no')) or table.get(s.get('code')) or s.get('style_type')
     if t:
@@ -863,13 +874,39 @@ def h3_prompt(s):
         for k, sh in enumerate(_shots, 1):
             _blocks.append(_shot_block(sh, k, _acc, k == 1, k == len(_shots)))
             _acc += float(sh.get('dur') or s['dur'])
-        shot = "\n".join(_blocks)
+        # v1.6.60 多 shot 段尾注铁律：所有段级尾注（背景句/收势/字幕抑制/静默声明）
+        # 必须插在末 shot 的 <d> 之前（有台词）或闭口锁之前（无台词），让台词/闭口锁殿后
+        # ——否则 H3 语音分支会把 </d> 后的中文尾注当待念文本 → 乱说话。
+        _tail_notes = ""
+        _scene_lead_override = str(s.get('_scene_lead_override') or '').strip()
         for n in refs:
-            if f"<Subject {n}>" not in shot:
+            if f"<Subject {n}>" not in "\n".join(_blocks):
                 lead_in = ('背景是' if D.ASSETS[n]['type'] == '场景'
                            else '前景可见' if D.ASSETS[n]['type'] == '道具' else '画面中可见')
-                shot += f" {lead_in}<Subject {n}>（{D.ASSETS[n]['name']}）。"
-        shot += guide_tail(s)
+                if _scene_lead_override and D.ASSETS[n]['type'] == '场景':
+                    lead_in = _scene_lead_override
+                _tail_notes += f" {lead_in}<Subject {n}>（{D.ASSETS[n]['name']}）。"
+        _has_line = any(_sh.get('line') for _sh in _shots)
+        _tail_notes += guide_tail(s)
+        if _has_line:
+            _tail_notes += " 台词仅驱动口型，画面不显示任何文字。"
+        else:
+            _tail_notes += (" 本段没有台词，画面中没有人开口，只保留环境声。"
+                            if roles else " 本段没有台词，画面无人物，只保留环境声。")
+        _last_block = _blocks[-1]
+        if '<d>' in _last_block:
+            _head, _tail_d = _last_block.rsplit('<d>', 1)
+            _blocks[-1] = _head + _tail_notes + '<d>' + _tail_d
+        else:
+            _mouth_marks = ('口型锁定：', '画面无人物开口，不做口型动作。',
+                            '画面中无人物开口', '画面无人物开口')
+            _cut = len(_last_block)
+            for _mk in _mouth_marks:
+                _p = _last_block.rfind(_mk)
+                if _p >= 0:
+                    _cut = min(_cut, _p)
+            _blocks[-1] = _last_block[:_cut] + _tail_notes + _last_block[_cut:]
+        shot = "\n".join(_blocks)
         detailed = style_line(s) + "\n" + shot
     else:
         # 单 shot：走原有逻辑；v1.6.45 先剥静态陈设/常驻光线，只保留空间关系与动作
@@ -918,7 +955,26 @@ def h3_prompt(s):
                            else '前景可见' if D.ASSETS[n]['type'] == '道具' else '画面中可见')
                 shot += f" {lead_in}<Subject {n}>（{D.ASSETS[n]['name']}）。"
         speech = speech_window(s) + " " + _speech_of(s, roles)
-        detailed = style_line(s) + "\n" + shot + " " + speech + guide_tail(s)
+        # v1.6.61 人物锚定：非引导段正向锁定「画面中只有N人」，防 H3 幻觉出多余人物；
+        # 引导段不写（首帧承接上段，人数由上段锁定）。
+        _identity_anchor = ""
+        if not shot_guide(s) and roles:
+            if len(roles) == 1:
+                _identity_anchor = f"画面中只有一个人，<Subject {roles[0]}>（{D.ASSETS[roles[0]]['name']}）是唯一的出场人物。"
+            else:
+                _names_anchor = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in roles)
+                _identity_anchor = f"画面中只有两个人，{_names_anchor}是全部的出场人物。"
+        # v1.6.61 字幕根治：有台词段在 <d> 之前加正向抑制句，告诉 H3 把 <d> 当音频驱动
+        # 信号而非画面文字渲染（配合正文零数字时间码，防烧字幕）。
+        _subtitle_suppress = " 台词仅驱动口型，画面不显示任何文字。" if s.get('line') else ""
+        # v1.6.61 静默根治：无台词段（含挂了参考音频的段）在 <d> 之前补静默声明，
+        # 防 H3 把参考音频/正文当成要念的内容 → 无台词段开口乱说。
+        _silence_suppress = ""
+        if not s.get('line'):
+            _silence_suppress = (" 本段没有台词，画面中没有人开口，只保留环境声。"
+                                 if roles else " 本段没有台词，画面无人物，只保留环境声。")
+        detailed = (style_line(s) + "\n" + shot + " " + _identity_anchor + " "
+                    + _subtitle_suppress + " " + speech + " " + _silence_suppress + guide_tail(s))
 
 
     sound = D.SCENE_SOUND.get(s['scene'], "环境底噪")
@@ -948,7 +1004,7 @@ def h3_prompt(s):
 
 def build_h3():
     L = [f"# 《{D.TITLE}》H3 投喂提示词原文 · 资产图参考生视频", "",
-         f"> 共 {len(D.SHOTS)} 条，每镜一条、每镜时长取该镜 dur（整数秒 4–10s，按剧情需求）；占位符用**全片统一的资产图全局号**（<Subject 11>/<Picture 11> 就是图11），不再每镜从 1 重排。导演台公共参数池挂 21 张资产图，每镜执行时自动只取该镜引用的 <=9 张并压缩成 H3 位置编号。", "",
+         f"> 共 {len(D.SHOTS)} 条，每镜一条、每段时长取该段 dur（4–15s，按剧情动态）；占位符用**全片统一的资产图全局号**（<Subject 11>/<Picture 11> 就是图11），不再每镜从 1 重排。导演台公共参数池挂 21 张资产图，每镜执行时自动只取该镜引用的 <=9 张并压缩成 H3 位置编号。", "",
          f"> **参考音频同样全局编号**：`<audio N>` 的 N=音色资产号+1（旁白=1、角色1=2…，与 <Audio N> 对齐），全片一致、不再按定义行顺序重排；导演台公共参数池挂全部音频槽，每镜执行时只取该镜引用的 <=3 段压缩成 <Audio 1..j>。", "",
          "> 六段式与看板「③ 投喂提示词原文」一致：subject_definitions / summary / "
          "retention_analysis / detailed_description / overall_soundscape / non_diegetic_music；"
@@ -971,20 +1027,20 @@ def build_h3():
               + ("（首帧锚定模式插件强制关音频）" if _first_frame_mode() else "") + "；"
               f"非台词区（summary/引导头/段尾/soundscape）零说话语义词，说话语义只在 `<d>` 那一句；"
               f"引导镜台词加显式时间窗「说完点 = 总时长 − 段尾定格 {sec}s」，使上段结尾闭口、防下段取到说话画面自编台词。"
-              f"{_mode_desc}。分镜 4–10s 按剧情需求。", ""]
+              f"{_mode_desc}。分镜 4–15s 按剧情动态。", ""]
     else:
         if frames:
             L += [f"> **段间引导：本片无触发段对（规则判定结果，非全局关闭）**：`GUIDE_FRAMES={frames}` 为合法档位，"
                   "但逐镜判定「非首镜 + 同场景 + 同人物集合」后，本片相邻段全部为换人/换场/空镜切换，"
                   "没有任何一段满足引导条件，故导演包 `continuityEnabled=false`、所有段 `continuityFromPrev=false`，"
                   "H3 不写首帧承接声明——这是按规则的正常结果，不是因尾帧叠加故障而关闭。"
-                  "衔接靠同场景固定机位禁推拉保证，独立镜走 0.5s 普通收势；分镜 4–10s 按剧情需求。", ""]
+                  "衔接靠同场景固定机位禁推拉保证，独立镜走 0.5s 普通收势；分镜 4–15s 按剧情动态。", ""]
         else:
             L += ["> **段间引导全局关闭（用户裁定 2026-11-30，v1.6.13）**："
                   "尾帧/首帧叠加与声音错乱仍会发生，故 `GUIDE_FRAMES=0`、导演包 `continuityEnabled=false`、"
                   "所有段 `continuityFromPrev=false`；H3 不写复现区/时间窗/段尾定格，每镜独立生成。"
                   "衔接靠固定机位保证：同场景固定机位禁推拉，换场按剧情需要才用推拉（≤15%）；"
-                  "分镜 4–10s 按剧情需求（同场景连续镜合并成长镜）。", ""]
+                  "分镜 4–15s 按剧情动态（同场景连续镜合并为多 shot 段）。", ""]
     if style_name():
         slug = style_name()
         ov = getattr(D, 'STYLE_OVERRIDE', {}) or {}

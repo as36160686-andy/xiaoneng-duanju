@@ -264,7 +264,7 @@ def build():
                       .replace('__TITLE__', D.TITLE.replace("'", "\\'")))
 
     doc = f'''<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>《{D.TITLE}》短剧 · 八产物管线工作台（含 00 故事梗概）</title>
+<title>{D.TITLE}短剧看板</title>
 <script>try{{document.documentElement.dataset.theme=localStorage.getItem('duanju-theme')||'light'}}catch(e){{document.documentElement.dataset.theme='light'}}</script>
 <style>
 :root{{--bg:#f5f6f8;--card:#fff;--ink:#1a1d21;--mut:#6b7280;--line:#e3e6ea;--accent:#2f6fdb;--ok:#1a8a5a;--pre:#fbfcfd;--note-bg:#fff8e6;--note-line:#f0d998;--note-ink:#6b5310;--on-ink:#fff}}
@@ -303,7 +303,7 @@ summary{{cursor:pointer;color:var(--accent);font-weight:600;font-size:13px}}
 pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:12.5px/1.7 "SFMono-Regular",Consolas,monospace;background:var(--pre);color:var(--ink)}}
 .note{{background:var(--note-bg);border:1px solid var(--note-line);color:var(--note-ink);border-radius:8px;padding:12px 16px;margin:12px 0;font-size:13px}}
 </style></head><body>
-<header><h1>《{D.TITLE}》短剧 · 八产物管线工作台</h1>
+<header><h1>{D.TITLE}短剧看板</h1>
 <div class="sub">{esc(D.SOURCE)}｜资产图直接参考生视频（V8 Ref2VA）｜00 梗概 → 01 剧本 → 02 分镜 → 03 Moss资产图 → 04 H3Image资产图 → 05 Qwen资产图 → 06 音色 → 07 H3视频提示词</div>
 <div class="stats"><div class="stat">镜头 <b>{len(D.SHOTS)}</b></div><div class="stat">总时长 <b>{total:.0f}s</b></div>
 <div class="stat">资产 <b>{len(D.ASSETS)}</b></div><div class="stat">音色 <b>{len(voice_entries())}</b></div><div class="stat">H3 提示词 <b>{len(D.SHOTS)}</b></div>{f'<div class="stat">导演风格 <b>{esc(slug)}</b></div>' if slug else ''}<label class="pkctl">画面比例 <select id="aspectSel" aria-label="导演包画面比例">{aspect_opts}</select></label><label class="pkctl">分辨率 <select id="mpSel" aria-label="导演包分辨率">{mp_opts}</select></label><label class="pkctl">段间引导 <select id="guideSel" aria-label="导演包段间引导帧数">{guide_opts}</select></label><button id="packBtn" class="packbtn" type="button">导出导演包</button><button id="themeBtn" class="theme" type="button">深色模式</button></div></header>
@@ -315,12 +315,12 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 <main>
 <div id="t0" class="tab on"><div class="note">本页是全剧创作初衷锚点：分集结构、人物弧光、改编铁律与导演风格均已锁定，后续产物不得偏离。</div>{synopsis_html}</div>
 <div id="t1" class="tab">{script_html}</div>
-<div id="t2" class="tab"><div class="note">V8 写法：<b>段（生成单元，4–10s）→ 段内多个 shot（切镜）</b>。每段一条 H3 提示词，段内 shot 按剧情切分、各自有画面/动作/台词，切点由累计秒数推导。相邻同人同场景按「能并则并 → 穿插换人 → 逻辑强绑定登记豁免」处置，避免硬切。资产图直接作为参考图生成视频，不再经分镜图环节。</div>{board_html}</div>
+<div id="t2" class="tab"><div class="note">V8 写法：<b>段（生成单元，4–15s）→ 段内多个 shot（切镜）</b>。每段一条 H3 提示词，段内 shot 按剧情切分、各自有画面/动作/台词，切点由累计秒数推导。同场景连续镜按「能并则并（≤15s/≤60字）→ 穿插换人 → 逻辑强绑定登记豁免」处置，避免硬切。资产图直接作为参考图生成视频，不再经分镜图环节。</div>{board_html}</div>
 <div id="t3" class="tab"><div class="note">MOSS-Image 规范：长自然语言段落，主体+动作 → 场景 → 位置构图 → 光线材质 → 色调氛围，排除项以正向句写进正文。三套资产图（03/04/05）共享同一份外观事实，仅组织与措辞按模型规范不同。角色=16:9 横屏 5 View 左中右分区（2头面特写+2无头站姿+1全身背面）；场景=镜头视角无人空镜；道具=单张白底写实照。</div>{''.join(asset_cards['moss'])}</div>
 <div id="t4" class="tab"><div class="note">MiniMax H3 Image 规范：描述整张图，逐元素写位置（左侧/右侧/正中/上排/下排），末尾附简短排除清单（无多余人物/手指/边框）。外观事实与 03/05 完全一致。</div>{''.join(asset_cards['h3image'])}</div>
 <div id="t5" class="tab"><div class="note">Qwen Image 2.1 规范：画种定调句 + 主体细节 + 环境 + 光线镜头 + 末尾一行描述性风格标签；比例不写正文、禁评分型标签。外观事实与 03/04 完全一致。</div>{''.join(asset_cards['qwen'])}</div>
 <div id="t6" class="tab"><div class="note">Qwen3-TTS VoiceDesign 音色描述：基础音色, 音色质感, 情感状态, 风格场景, 自定义描述.。生成的 wav 作 H3 参考音频，仅取声音、不驱动台词与口型。</div>{''.join(voice_cards)}</div>
-<div id="t7" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率 / 段间引导」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.4MP = 864×480；段间引导 {len(GUIDE_OPTIONS)} 档 {'/'.join(str(g)+'帧' for g in GUIDE_OPTIONS)}，默认 {DEFAULT_GUIDE} 帧，<b>仅作用于需要引导的段</b>（段级 continuityFromPrev=true，换人/换场/首镜为 0 帧独立镜），不改动哪些段需要引导）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。<br><b>分段续写时间轴（v1.6.58）</b>：每段卡片头列出「有效新增 / Guide 起点（帧数/fps）」；非末段末尾留可稳定延续的 Guide 尾镜，下段 [Shot 1] 逐项复现上段身份/站位/姿势/表情/视线/动作相位/道具/机位/灯光颜色/声音相位后再展开新剧情，首帧之后才进新内容。</div>{''.join(h3_cards)}</div>
+<div id="t7" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率 / 段间引导」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.5MP = 960×544；段间引导 {len(GUIDE_OPTIONS)} 档 {'/'.join(str(g)+'帧' for g in GUIDE_OPTIONS)}，默认 {DEFAULT_GUIDE} 帧，<b>仅作用于需要引导的段</b>（段级 continuityFromPrev=true，换人/换场/首镜为 0 帧独立镜），不改动哪些段需要引导）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。<br><b>分段续写时间轴（v1.6.58）</b>：每段卡片头列出「有效新增 / Guide 起点（帧数/fps）」；非末段末尾留可稳定延续的 Guide 尾镜，下段 [Shot 1] 逐项复现上段身份/站位/姿势/表情/视线/动作相位/道具/机位/灯光颜色/声音相位后再展开新剧情，首帧之后才进新内容。</div>{''.join(h3_cards)}</div>
 </main>
 <script>
 const P={payload};

@@ -42,7 +42,7 @@ flowchart TD
 | Storyboard images after asset images cost time and add nothing | **Storyboard-image stage removed** — asset images are used directly as H3 references |
 | Pasting prompts shot-by-shot into H3, setting durations one by one | One-click director-pack export from the workbench; prompts / durations / frame counts / material slots for the whole show are formed at once |
 | Inter-segment guidance causes tail-frame overlap and audio mess | First-frame-anchored guidance only on consecutive same-scene segments that cannot be merged; guidance off on cast change / scene change / first shot |
-| Same scene + same character split into many stiff cuts | Consecutive same-scene shots merged into 8–10s multi-shot long takes, with first-frame-anchored guidance between merged shots |
+| Same scene + same character split into many stiff cuts | Consecutive same-scene shots merged into multi-shot segments up to 15s; 39-frame guidance between unmerged consecutive segments with the same characters |
 | Wound/injury or outfit-change continuity broken | `LOOK_PHASE` switches the reference image per shot-number phase; no textual re-description of appearance |
 | Lip-sync chaos in multi-person shots | `<Subject N>(SN)` names the speaker, the other person is locked to closed mouth in two-shots, dialogue enters `<d>` blocks verbatim |
 
@@ -54,7 +54,7 @@ flowchart TD
 | --- | --- | --- |
 | 00 | `00_story_synopsis.md` | Seven `SYNOPSIS` elements: logline / creative intent / theme / episode structure / character arc / opening hook / adaptation rules |
 | 01 | `01_screenplay.md` | Original dialogue kept verbatim; `HOOK_MODE` three-way choice |
-| 02 | `02_storyboard.md` | Integer seconds 4–10s per shot; ≤26 chars single shot / ≤40 chars merged shot; per-shot director notes |
+| 02 | `02_storyboard.md` | 4–15s per segment (story-driven); ≤26 chars single shot / ≤60 chars merged segment; per-shot director notes |
 | 03 | `03_asset_prompts_MOSS-Image.md` | MOSS-Image: long natural language, five decisions |
 | 04 | `04_asset_prompts_H3Image.md` | MiniMax H3 Image: whole-image description + per-element placement + exclusion list |
 | 05 | `05_asset_prompts_QwenImage21.md` | Qwen Image 2.1: medium declaration + five-part structure + style-tag line |
@@ -73,7 +73,7 @@ The three asset-image prompt sets share one `OBS_CHAR / OBS_SCENE / OBS_PROP` ap
 
 ## One-Click Director-Pack Export
 
-The workbench header has three dropdowns: **aspect ratio** (8 presets), **resolution** (all 14 official H3 16:9 presets, default 0.4MP = 864×480), and **inter-segment guidance frames** (1 / 22 / 39 frames, default 39). Clicking "Export director pack" produces:
+The workbench header has three dropdowns: **aspect ratio** (8 presets), **resolution** (all 14 official H3 16:9 presets, default 0.5MP = 960×544), and **inter-segment guidance frames** (1 / 22 / 39 frames, default 39). Clicking "Export director pack" produces:
 
 ```text
 {TITLE}_director_pack.mmxpack.zip
@@ -97,8 +97,8 @@ Shared parameters use `commonEnabled=true` with 30 image / 30 audio slots carrie
 
 - **Global ascending IDs**: the N in `<Subject N>` / `<Picture N>` / `(SN)` is the asset image's global number (consistent across the whole show, never renumbered per shot); `<audio N>` uses N = voice asset no. + 1. ≤9 images / ≤3 audio per shot.
 - **Zero re-description of assets / zero voice description / zero re-description of set dressing**: the video body only states which image is referenced, relies on `<audio N>` for voice, and writes only spatial relations and dynamic light changes; static appearance and set dressing are carried by the reference images.
-- **Story-driven merging**: same episode / scene / character / speaker and total ≤10s with ≤40 chars of dialogue → merged into one multi-shot segment (`[Shot k]` cut points by cumulative seconds, each line in its own `<d>`).
-- **Inter-segment guidance**: 1-frame first-frame anchoring between consecutive same-scene segments that cannot be merged (next segment takes the previous tail frame as its first-frame image); off on cast change / scene change / first shot; audio pin disabled at source.
+- **Story-driven merging**: same episode / consecutive same-scene shots with total ≤15s and ≤60 characters of dialogue → merged into one multi-shot segment (`[Shot k]` cut points by cumulative seconds, each line in its own `<d>`).
+- **Inter-segment guidance**: 39 frames by default between consecutive same-scene segments with continuous characters (same rule as before: only same-scene consecutive shots with continuous characters); off on cast change / scene change / first shot; audio pin disabled at source.
 - **Smooth handoffs**: fixed camera on same scene with dolly/zoom banned (scene-change push ≤15%); adjacent same-character same-scene segments interleave at source (merge when possible / interleave with cast or scene change / dialogue-bound pairs registered in `INTERLEAVE_EXEMPT`).
 - **Cross-shot continuity**: `LOOK_PHASE` switches the character's wound / outfit / prop / position reference image by shot-number phase.
 - **Director styles**: 21 director style lenses plus emotion / action / genre technique libraries; only their parameters are translated into executable descriptions injected into prompts — style names never appear in the body.
@@ -162,7 +162,7 @@ xiaoneng-duanju/
 | Asset images | ComfyUI + Qwen Image 2.1 |
 | Reference audio | ComfyUI + Qwen3-TTS VoiceDesign |
 | Video generation | **ComfyUI-MiniMaxH3-TimelineDirector V9.0** (MiniMax H3 V8 Ref2VA) |
-| Frame grid | 24 FPS, integer seconds 4–10s, frame counts aligned to `17k+5` |
+| Frame grid | 24 FPS, 4–15s story-driven, frame counts aligned to `17k+5` |
 
 ---
 

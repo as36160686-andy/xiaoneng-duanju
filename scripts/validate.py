@@ -59,8 +59,8 @@ def check():
         errs.append(('分段时间轴', f'GUIDE_FRAMES={_frames} 非法（应 1/5/22/39/56 或 0）'))
     for _i, _s in enumerate(D.SHOTS):
         _dur = float(_s.get('dur') or getattr(D, 'DUR', 4))
-        if _dur < 4 or _dur > 10 or abs(_dur - round(_dur)) > 1e-9:
-            errs.append((_s['code'], f'分段时长 {_dur}s 非整数 4–10s（H3 工作流只收整数秒）'))
+        if _dur < 4 or _dur > 15 or abs(_dur - round(_dur)) > 1e-9:
+            errs.append((_s['code'], f'分段时长 {_dur}s 非整数 4–15s（H3 工作流只收整数秒）'))
         if _frames:
             _ov = _frames / float(_fps)
             _ovs = round(_dur - _ov, 6)
@@ -226,9 +226,9 @@ def check():
         pos = [t.find(k) for k in SIX]
         if pos != sorted(pos) or -1 in pos:
             errs.append((s['code'], '六段顺序错乱'))
-        # 整数秒门：按剧情需求 4–10s，且与 DUR_BY_NO 单一真相源一致（模板可空）
-        if not isinstance(s['dur'], int) or not (4 <= s['dur'] <= 10):
-            errs.append((s['code'], f'时长 {s["dur"]}s 非 4–10s 整数秒'))
+        # 整数秒门：按剧情动态 4–15s，且与 DUR_BY_NO 单一真相源一致（模板可空）
+        if not isinstance(s['dur'], int) or not (4 <= s['dur'] <= 15):
+            errs.append((s['code'], f'时长 {s["dur"]}s 非 4–15s 整数秒'))
         _dbn = getattr(D, 'DUR_BY_NO', {})
         if s.get('no') and s['no'] in _dbn and s['dur'] != _dbn[s['no']]:
             errs.append((s['code'], f'时长 {s["dur"]}s != DUR_BY_NO[{s["no"]}]={_dbn[s["no"]]}'))
@@ -390,11 +390,18 @@ def check():
         _want_audio = {n + 1 for n in slots if D.ASSETS[n].get('type') == '角色'}
         _vd = getattr(D, 'VOICE_DESC', {})
         _fk = free_speaker_key()
-        _an = (s['speaker'] if s['speaker'] in _vd else
-               _fk if s['line'] and _fk is not None else
-               next((c for c in (s.get('chars') or []) if c in _vd), None))
-        if _an is not None:
-            _want_audio.add(_an + 1)
+        # v1.6.60：多 shot 段每个说话人各挂各自参考音频，期望值覆盖段内所有
+        # 有台词的 shot 的说话人（段级 speaker 仅首镜，不足以覆盖）。
+        _speakers = [s['speaker']]
+        for _sh in (s.get('_shots') or []):
+            if _sh.get('speaker') is not None:
+                _speakers.append(_sh.get('speaker'))
+        for _spk in _speakers:
+            _cand = (_spk if _spk in _vd else
+                     _fk if (s.get('line') or any(_sh.get('line') for _sh in (s.get('_shots') or []))) and _fk is not None
+                     else next((c for c in (s.get('chars') or []) if c in _vd), None))
+            if _cand is not None:
+                _want_audio.add(_cand + 1)
         _got_audio_ret = {int(x) for x in re.findall(r'<audio (\d+)>（出现于', ret_block)}
         if _got_audio_ret != _want_audio:
             errs.append((s['code'], f'retention 音频行 {sorted(_got_audio_ret)} != 本镜启用音频 {sorted(_want_audio)}'
@@ -426,8 +433,17 @@ def check():
             _perf_keys = perf_keys
         # v1.6.49：build.py 写正文时机位经 framing_of（正向锁脸）+ strip_scene_decor 规范化，
         # 段级 PERF cam 是原文（顿号分隔），逐字比对必然 FAIL。按同一规范化后再对账。
-        _cam_norm = strip_scene_decor(framing_of(cam, s))
-        for k in _perf_keys + _dur_keys + ['[Shot 1]', _cam_norm]:
+        # v1.6.60：多 shot 段每个 shot 机位独立（段级 cam 仅首镜），须逐 shot 对账每个
+        # shot 的 camera 都进正文；单 shot 段维持段级 cam 门。
+        if len(_shots_h) > 1:
+            _cam_keys = []
+            for _sh in _shots_h:
+                _c = _sh.get('camera') or _sh.get('micro') or ''
+                if _c:
+                    _cam_keys.append(strip_scene_decor(framing_of(_c, _sh)))
+        else:
+            _cam_keys = [strip_scene_decor(framing_of(cam, s))]
+        for k in _perf_keys + _dur_keys + ['[Shot 1]'] + _cam_keys:
             if k not in t:
                 errs.append((s['code'], 'H3缺 ' + k[:20]))
         if s['line']:
@@ -449,11 +465,13 @@ def check():
                     errs.append((s['code'], f'台词时间窗缺失或未前置（需{_n_lines}实{_n_tb}）→ 易自编'))
                 if _n_quiet < _n_lines:
                     errs.append((s['code'], f'台词安静收束缺失（需{_n_lines}实{_n_quiet}）'))
+            # v1.6.59：台词殿后铁律——</d> 后只允许空白/收尾标点，任何中文实质指令
+            # （含收势句「末 X 秒画面收势定格」）都会被 H3 语音分支当待念文本 → 乱说话。
             for _m in re.finditer(r'</d>([^\n]{0,80})', t):
-                for _w in ('起念', '念完', '话语', '续说', '自编', '说话人锁定', '时间限定', '口型收住'):
-                    if _w in _m.group(1):
-                        errs.append((s['code'], f'台词后残留说话语义指令[{_w}] → 语音分支误念'))
-                        break
+                _after = _m.group(1).strip()
+                if re.search(r'[\u4e00-\u9fff]', _after):
+                    errs.append((s['code'], f'</d> 后跟中文指令「{_after[:24]}」→ H3 语音分支误念乱说话'))
+                    break
             if s['speaker'] != 0 and '严格对口型（lip-sync）' not in t:
                 errs.append((s['code'], '缺口型锁'))
             if s['speaker'] == 0:
@@ -478,6 +496,21 @@ def check():
                     errs.append((s['code'], '无人物空镜残留「人物保持闭口」→ 语义矛盾'))
             elif '保持闭口，不做说话或口型动作' not in t:
                 errs.append((s['code'], '无台词镜缺闭口锁'))
+            # v1.6.61 静默根治门：无台词段必须带「本段没有台词…只保留环境声」静默声明，
+            # 防 H3 把参考音频/正文当成要念的内容 → 无台词段开口乱说。
+            if '本段没有台词' not in t:
+                errs.append((s['code'], '无台词段缺静默声明（本段没有台词）→ 易开口乱说'))
+        # v1.6.61 人物锚定门：非引导段带角色时须写「画面中只有N人」正向锁定，防幻觉多余人物。
+        # v1.6.60：多 shot 段的段级 chars 仅首镜，不能代表整段在场人物，改用逐 shot 对账
+        # （景别/机位门已覆盖），此处只对单 shot 段执行，避免误伤合并段。
+        if _seg_roles and not D.shot_guide(s) and len(_shots_h) == 1:
+            if len(_seg_roles) == 1:
+                if f"画面中只有一个人，<Subject {loc[_seg_roles[0]]}>（{D.ASSETS[_seg_roles[0]]['name']}）是唯一的出场人物。" not in t:
+                    errs.append((s['code'], '非引导单人段缺人物锚定（画面中只有一个人）'))
+            else:
+                _nm = "、".join(f"<Subject {c}>（{D.ASSETS[c]['name']}）" for c in _seg_roles if c in loc)
+                if f"画面中只有两个人，{_nm}是全部的出场人物。" not in t:
+                    errs.append((s['code'], '非引导双人段缺人物锚定（画面中只有两个人）'))
 
         # 4d) 风格参数按镜型匹配门（v1.6.17）：不得一股脑把同一套参数塞进所有镜
         _typ = shot_style_type(s)
@@ -556,7 +589,12 @@ def check():
                         if '<d>' in anchor:
                             errs.append((s['code'], '首帧锚定区出现台词 <d>'))
                 else:
-                    if '静止画面复现区' not in sum_block:
+                    # v1.6.60：兼容两代写法——skill 通用底座把复现区写在 detail
+                    # （「上一段末尾的静止画面复现」/「共 X 秒」），项目侧 v1.6.58
+                    # 改为纯语义「稳定复现区」。两者都算复现区声明，避免自产自检失配。
+                    if ('静止画面复现区' not in sum_block
+                            and '静止画面复现' not in detail
+                            and '稳定复现区' not in detail):
                         errs.append((s['code'], '段首缺静止画面复现区'))
                     if f'共 {repro_sec} 秒' not in t:
                         errs.append((s['code'], '段首复现区缺秒数标注'))
@@ -586,11 +624,26 @@ def check():
                       '语塞', '语无伦次', '低语', '自语', '喃喃', '说完时', 
                       '的话', '笑着问', '不容分说')
 
+            # v1.6.61：skill 自己注入的正向抑制句含「台词/说话/开口」字眼，但是合法的
+            # 「不出声」声明，非 H3 自编台词。扫描前剔除，避免误伤（多 shot 段尾注常见）。
+            _LEGAL_SUPPRESS = (
+                '台词仅驱动口型，画面不显示任何文字',
+                '本段没有台词，画面中没有人开口，只保留环境声',
+                '本段没有台词，画面无人物，只保留环境声',
+                '口型锁定：画面中人物保持闭口，不做说话或口型动作',
+                '画面中人物保持闭口，不做说话或口型动作',
+                '画面无人物开口，不做口型动作',
+                '画面中无人物开口',
+            )
+
             def _scan(zname, zone):
+                _z = zone
+                for _legal in _LEGAL_SUPPRESS:
+                    _z = _z.replace(_legal, '')
                 for w in banned:
-                    if w in zone:
-                        i = zone.index(w)
-                        errs.append((s['code'], f'{zname}非台词区含说话语义词[{w}] → 开头乱说：{zone[max(0,i-12):i+12]}'))
+                    if w in _z:
+                        i = _z.index(w)
+                        errs.append((s['code'], f'{zname}非台词区含说话语义词[{w}] → 开头乱说：{_z[max(0,i-12):i+12]}'))
                         return
 
             _scan('summary', t.split('summary:')[1].split('retention_analysis:')[0])
@@ -600,9 +653,14 @@ def check():
                 _scan('首帧锚定区', detail.split('首帧承接上一段最后一帧')[1].split('随后')[0])
             elif guided and f'From {tc}, without a cut' in detail:
                 _scan('复现区', detail.split(f'From {tc}, without a cut')[0])
-            tail_mark = f'末 {sec} 秒画面收势定格'
-            if tail_mark in detail:
-                _scan('段尾', detail.split(tail_mark)[1])
+            # v1.6.59：收势句已前置到台词之前（有台词段），故段尾 = 最后一个 </d> 之后，
+            # 不再是「收势句之后」。台词区（台词时段/口型锁）是合法豁免，只扫 </d> 之后的尾巴。
+            if '<d>' in detail:
+                _scan('段尾', detail.rsplit('</d>', 1)[1])
+            else:
+                tail_mark = f'末 {sec} 秒画面收势定格'
+                if tail_mark in detail:
+                    _scan('段尾', detail.split(tail_mark)[1])
             # v1.6.31 盲区补齐：detailed_description 的画面/表演区（<d> 之前）也必须零说话语义词。
             # 旧项目 S04 就是在 rewrite_data 的表演描述里写「等对方接话/把话头递给…」，
             # 因不在上面四个扫描区而漏检 → Shot1 生成时自编台词。
@@ -799,25 +857,29 @@ def check():
             # v1.6.56 景别-锁脸一致门 + 视线方向门：读逐镜 txt 产物核对。
             _tp = os.path.join(txt_dir, s['code'] + '.txt')
             _t = io.open(_tp, encoding='utf-8').read() if os.path.exists(_tp) else ''
-            if any(w in (str(s.get('camera') or '') + str(s.get('frame') or ''))
-                   for w in ('远景', '中远景')) and '人物头肩与面部完整入画' in _t:
+            # v1.6.60：多 shot 段段级 camera/frame 仅首镜，段内其他 shot 景别独立；
+            # 「头肩面部完整入画」出现在近景/中近景 shot 是正常的，段级整段模式会误伤。
+            # 多 shot 段改由景别门（7c）逐 shot 对账 framing_of，此处只对单 shot 段检查。
+            _is_multi = len(s.get('_shots') or []) > 1
+            if not _is_multi and (any(w in (str(s.get('camera') or '') + str(s.get('frame') or ''))
+                      for w in ('远景', '中远景')) and '人物头肩与面部完整入画' in _t):
                 errs.append((s['code'], '远景/中远景却写「头肩与面部完整入画」→ 景别自相矛盾'))
             if (any(w in str(s.get('eyes') or '') for w in
                     ('看向对方', '落在对方', '停在对方', '望向对方', '脸上'))
                     and '抬眼看镜头' in _t):
                 errs.append((s['code'], '视线朝画内对话者却写「抬眼看镜头」→ 视线方向矛盾'))
 
-    # 7) 时长账：单镜口型上限 26 字；合并镜（一镜到底多句）上限 40 字（用户裁定 2026-11-30 晚）
+    # 7) 时长账：单镜口型上限 26 字；合并段（多 shot 多说话人）上限 60 字（用户裁定 2026-12-20）
     over = [(s['code'], s['chars_line']) for s in D.SHOTS
-            if s['chars_line'] > (40 if s.get('merged') else 26)]
+            if s['chars_line'] > (60 if s.get('merged') else 26)]
     if over:
-        errs.append(('时长账', f'超字数未拆镜（单镜>26/合并镜>40）: {over}'))
+        errs.append(('时长账', f'超字数未拆镜（单镜>26/合并段>60）: {over}'))
 
-    # 7b) 严格合并门（v1.6.13）：不换场景不换人就不拆镜；能合并而未合并 FAIL
+    # 7b) 按剧情合并门（v1.6.60）：同场景连续镜尽量合并；能合并而未合并 FAIL
     for a, b in zip(D.SHOTS, D.SHOTS[1:]):
         if can_merge(a, b):
-            errs.append(('合并', f'{a["code"]}+{b["code"]} 同集/同场景/同人物/同说话人且'
-                                 f'{a["dur"] + b["dur"]}s、{a["chars_line"] + b["chars_line"]}字，应合并成一镜'))
+            errs.append(('合并', f'{a["code"]}+{b["code"]} 同集/同场景且'
+                                 f'{a["dur"] + b["dur"]}s、{a["chars_line"] + b["chars_line"]}字，应合并成一段'))
 
     # 7b-2) 相邻同人同场景穿插门（v1.6.29，创作源头规则）：合并不掉的相邻同场景同人物段，
     #        必须在写作阶段穿插换人/换场镜；因台词逻辑强绑定不能穿插的，须在 data.py
@@ -863,13 +925,24 @@ def check():
         errs.append(('镜头', f'推拉 {len(push_no)}/{len(D.SHOTS)}={push_ratio:.0%} >15% 需按剧情克制'))
     level_set = set()
     for i, s in enumerate(D.SHOTS, 1):
-        cam = D.PERF[i][4]
-        lv = next((L for L in LEVELS if cam.startswith(L)), None)
-        if lv:
-            level_set.add(lv)
-            first = s['frame'].split('，')[0]
-            if not first.startswith(lv):
-                errs.append((s['code'], f'frame景别「{first[:6]}」≠camera「{lv}」'))
+        # v1.6.60：多 shot 段每个 shot 景别独立，段级 PERF cam 仅首镜。
+        # 景别覆盖与 frame/camera 对齐门都按段内所有 shot 逐一对账。
+        _shs = s.get('_shots') or [s]
+        _cam_frames = []
+        for _sh in _shs:
+            _c = _sh.get('camera') or (D.PERF[i][4] if _sh is s else '')
+            _f = str(_sh.get('frame') or '')
+            if _c and _f:
+                _cam_frames.append((_c, _f))
+        if not _cam_frames:
+            _cam_frames.append((D.PERF[i][4], s['frame']))
+        for _cam, _frame in _cam_frames:
+            lv = next((L for L in LEVELS if _cam.startswith(L)), None)
+            if lv:
+                level_set.add(lv)
+                first = _frame.split('，')[0]
+                if not first.startswith(lv):
+                    errs.append((s['code'], f'frame景别「{first[:6]}」≠camera「{lv}」'))
     need_levels = min(4, len(D.SHOTS))
     if len(level_set) < need_levels:
         errs.append(('镜头', f'景别仅 {len(level_set)} 类 {level_set} <{need_levels}'))
